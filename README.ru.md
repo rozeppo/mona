@@ -127,3 +127,5 @@ sudo /Applications/Mona.app/Contents/Resources/uninstall.sh
 ## Лицензия
 
 [MIT](LICENSE)
+
+Сделано с помощью [Claude Code](https://claude.com/claude-code).

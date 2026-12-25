@@ -154,3 +154,5 @@ When reporting a problem, please attach the output of `mona status`.
 ## License
 
 [MIT](LICENSE)
+
+Built with [Claude Code](https://claude.com/claude-code).
