@@ -1,6 +1,6 @@
 # Changelog
 
-## 1.0.0
+## 1.0.0 — 2026-12-26
 
 - The audio bridge runs in a background process without UI, and the menu bar is a separate process.
   macOS turned down the audio of GUI apps while Discord was in a call, which made Mona nearly silent.
