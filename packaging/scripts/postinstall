@@ -1,0 +1,35 @@
+#!/bin/bash
+# Runs as root after Mona's files are copied (installer package and install.sh).
+# Loads the driver and starts the menu bar app for the logged-in user.
+LABEL="com.github.mona.bridge"
+AGENT="/Library/LaunchAgents/$LABEL.plist"
+APP="/Applications/Mona.app"
+USER_NAME="${MONA_USER:-$(stat -f%Su /dev/console)}"
+USER_ID=$(id -u "$USER_NAME" 2>/dev/null || echo "")
+
+xattr -dr com.apple.quarantine "$APP" /Library/Audio/Plug-Ins/HAL/Mona.driver 2>/dev/null || true
+mkdir -p /usr/local/bin
+ln -sfn "$APP/Contents/MacOS/mona" /usr/local/bin/mona
+
+# Load the driver (audio pauses for a second) - only if it is new or changed:
+# coreaudiod loads plug-ins only at start, and after a restart it can stay busy
+# for minutes preparing Apple's voice-processing DSP for USB inputs.
+# Only wait for coreaudiod itself: the bridge polls for the Mona devices every 200 ms.
+NEW_SHA=$(shasum -a 256 /Library/Audio/Plug-Ins/HAL/Mona.driver/Contents/MacOS/Mona | awk '{print $1}')
+OLD_SHA=$(cat /private/var/tmp/mona-driver.sha256 2>/dev/null || true)
+rm -f /private/var/tmp/mona-driver.sha256
+if [[ "$NEW_SHA" != "$OLD_SHA" ]]; then
+  killall coreaudiod 2>/dev/null || launchctl kickstart -k system/com.apple.audio.coreaudiod 2>/dev/null || true
+  for _ in $(seq 1 20); do
+    sleep 0.25
+    pgrep -x coreaudiod >/dev/null && break
+  done
+  sleep 0.5
+fi
+
+if [[ -n "$USER_ID" && "$USER_NAME" != root ]]; then
+  launchctl enable "gui/$USER_ID/$LABEL" 2>/dev/null || true
+  launchctl bootstrap "gui/$USER_ID" "$AGENT" 2>/dev/null || true
+  launchctl kickstart "gui/$USER_ID/$LABEL" 2>/dev/null || true
+fi
+exit 0

@@ -1,0 +1,47 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="300" viewBox="0 0 960 300" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif">
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="#8a8f98"/>
+    </marker>
+    <linearGradient id="gold" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#3a4a3d"/><stop offset="1" stop-color="#1f2a22"/>
+    </linearGradient>
+  </defs>
+  <rect x="0" y="0" width="960" height="300" rx="18" fill="#16181d"/>
+
+  <!-- interface -->
+  <rect x="30" y="95" width="170" height="90" rx="14" fill="#23262d" stroke="#3a3f48"/>
+  <text x="115" y="132" fill="#e8e8ea" font-size="16" font-weight="600" text-anchor="middle">Audio interface</text>
+  <text x="115" y="156" fill="#9aa0a9" font-size="13" text-anchor="middle">any number of inputs</text>
+
+  <!-- bridge -->
+  <rect x="250" y="70" width="250" height="140" rx="14" fill="url(#gold)" stroke="#5b6e5d"/>
+  <text x="375" y="102" fill="#f4e4bc" font-size="16" font-weight="600" text-anchor="middle">Mona bridge</text>
+  <text x="375" y="128" fill="#d9dccf" font-size="13" text-anchor="middle">pick or mix channels</text>
+  <text x="375" y="148" fill="#d9dccf" font-size="13" text-anchor="middle">gain · soft limiter</text>
+  <text x="375" y="168" fill="#d9dccf" font-size="13" text-anchor="middle">lock-free ring buffer</text>
+  <text x="375" y="188" fill="#d9dccf" font-size="13" text-anchor="middle">drift-compensating resampler</text>
+
+  <!-- driver -->
+  <rect x="550" y="40" width="200" height="220" rx="14" fill="#1d2026" stroke="#3a3f48" stroke-dasharray="5 5"/>
+  <text x="650" y="64" fill="#9aa0a9" font-size="12" text-anchor="middle" letter-spacing="1">MONA.DRIVER (CoreAudio)</text>
+  <rect x="570" y="82" width="160" height="60" rx="10" fill="#23262d" stroke="#3a3f48"/>
+  <text x="650" y="108" fill="#e8e8ea" font-size="14" font-weight="600" text-anchor="middle">Mona Feed</text>
+  <text x="650" y="127" fill="#9aa0a9" font-size="12" text-anchor="middle">hidden output</text>
+  <rect x="570" y="182" width="160" height="60" rx="10" fill="#23262d" stroke="#e6c987"/>
+  <text x="650" y="208" fill="#f4e4bc" font-size="14" font-weight="600" text-anchor="middle">Mona</text>
+  <text x="650" y="227" fill="#9aa0a9" font-size="12" text-anchor="middle">1-channel microphone</text>
+  <text x="660" y="158" fill="#9aa0a9" font-size="11">same clock</text>
+  <text x="660" y="172" fill="#9aa0a9" font-size="11">bit-exact</text>
+
+  <!-- discord -->
+  <rect x="800" y="182" width="130" height="60" rx="14" fill="#23262d" stroke="#3a3f48"/>
+  <text x="865" y="208" fill="#e8e8ea" font-size="15" font-weight="600" text-anchor="middle">Discord</text>
+  <text x="865" y="227" fill="#9aa0a9" font-size="12" text-anchor="middle">or any app</text>
+
+  <!-- arrows -->
+  <line x1="200" y1="140" x2="246" y2="140" stroke="#8a8f98" stroke-width="2" marker-end="url(#arrow)"/>
+  <path d="M500,120 C530,120 540,112 566,112" fill="none" stroke="#8a8f98" stroke-width="2" marker-end="url(#arrow)"/>
+  <line x1="650" y1="142" x2="650" y2="178" stroke="#e6c987" stroke-width="2" marker-end="url(#arrow)"/>
+  <line x1="730" y1="212" x2="796" y2="212" stroke="#8a8f98" stroke-width="2" marker-end="url(#arrow)"/>
+</svg>

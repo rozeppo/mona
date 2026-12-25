@@ -1,0 +1,33 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Tests (DSP simulation + driver with a mock HAL)
+        run: make test
+      - name: Installer package
+        run: make dist HOMEPAGE="https://github.com/${{ github.repository }}"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Mona-pkg
+          path: build/Mona-*.pkg
+      - name: GitHub release (tags only)
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cd build
+          shasum -a 256 Mona-*.pkg > SHA256SUMS.txt
+          gh release create "${GITHUB_REF_NAME}" Mona-*.pkg SHA256SUMS.txt \
+            --title "Mona ${GITHUB_REF_NAME#v}" --notes-file ../CHANGELOG.md

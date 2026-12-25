@@ -1,0 +1,24 @@
+#!/bin/bash
+# Runs as root before Mona's files are copied (installer package and install.sh).
+# Stops the running app and removes files of earlier versions.
+LABEL="com.github.mona.bridge"
+USER_NAME="${MONA_USER:-$(stat -f%Su /dev/console)}"
+USER_ID=$(id -u "$USER_NAME" 2>/dev/null || echo "")
+
+if [[ -n "$USER_ID" ]]; then
+  launchctl bootout "gui/$USER_ID/$LABEL" 2>/dev/null || true
+fi
+pkill -x mona 2>/dev/null || true
+
+# Earlier location of the driver files.
+rm -rf "/Library/Application Support/Mona"
+
+# Remember the loaded driver's hash: postinstall restarts coreaudiod only when
+# the driver really changed (after a restart coreaudiod can be busy for minutes).
+OLD_DRV=/Library/Audio/Plug-Ins/HAL/Mona.driver/Contents/MacOS/Mona
+rm -f /private/var/tmp/mona-driver.sha256
+[[ -f "$OLD_DRV" ]] && shasum -a 256 "$OLD_DRV" | awk '{print $1}' > /private/var/tmp/mona-driver.sha256
+
+# Replace cleanly (no leftovers from an older build).
+rm -rf /Applications/Mona.app /Library/Audio/Plug-Ins/HAL/Mona.driver
+exit 0
