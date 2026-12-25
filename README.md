@@ -20,7 +20,7 @@
 ---
 
 <details>
-<summary><b>🇷🇺 Русский</b> — нажмите, чтобы читать на русском</summary>
+<summary><b>Русский</b> — нажмите, чтобы читать на русском</summary>
 
 <p align="center"><a href="https://github.com/taksovpallo/mona/releases/latest"><b>Скачать Mona</b></a></p>
 
@@ -34,13 +34,13 @@
 
 ### Возможности
 
-- 🎙️ **Любая карта и любой канал.** Выбор прямо в строке меню, с названиями каналов вроде «Analogue 1».
-- 🎚️ **Смесь двух входов**, например микрофон и гитара.
-- 🔊 **Усиление и мягкий лимитер.** Тихий микрофон нормально работает даже с шумодавом Krisp.
-- 🧊 **Без щелчков в долгих звонках.** Ресэмплер подстраивается под расхождение часов карты и Мака.
-- 🪶 **Лёгкая.** Работает, только пока микрофоном кто-то пользуется. Настройки карты не трогает, ваш DAW в безопасности.
-- 🧹 **Чистое удаление** одной командой, без следов в системе.
-- 🌍 Интерфейс на русском и английском. Работает на Apple Silicon и Intel.
+- **Любая карта и любой канал.** Выбор прямо в строке меню, с названиями каналов вроде «Analogue 1».
+- **Смесь двух входов**, например микрофон и гитара.
+- **Усиление и мягкий лимитер.** Тихий микрофон нормально работает даже с шумодавом Krisp.
+- **Без щелчков в долгих звонках.** Ресэмплер подстраивается под расхождение часов карты и Мака.
+- **Лёгкая.** Работает, только пока микрофоном кто-то пользуется. Настройки карты не трогает, ваш DAW в безопасности.
+- **Чистое удаление** одной командой, без следов в системе.
+- Интерфейс на русском и английском. Работает на Apple Silicon и Intel.
 
 ### Установка
 
@@ -137,7 +137,7 @@ sudo /Applications/Mona.app/Contents/Resources/uninstall.sh
 </details>
 
 <details open>
-<summary><b>🇬🇧 English</b></summary>
+<summary><b>English</b></summary>
 
 The Discord desktop app on macOS often **crackles, cuts out or sounds robotic** with USB audio interfaces:
 Focusrite, Audient, Topping, MOTU, SSL, Arturia and others. Interfaces with many inputs or loopback channels
@@ -148,13 +148,13 @@ for example the XLR jack your mic is plugged into. It needs no BlackHole, no Loo
 
 ### Features
 
-- 🎙️ **Any interface, any channel.** Choose the device and the input (shown with names like "Analogue 1") from the menu bar.
-- 🎚️ **Mix two inputs** into one, for example mic plus guitar.
-- 🔊 **Gain and a soft limiter**, so a quiet mic still works with Krisp noise suppression.
-- 🧊 **No clicks over long calls.** A drift-compensating resampler keeps the interface clock and the virtual mic in sync.
-- 🪶 **Lightweight.** It runs only while an app is using the mic and never changes your interface's settings, so your DAW is safe.
-- 🧹 **Clean uninstall** with one command, which leaves nothing behind.
-- 🌍 English and Russian interface. Universal binary for Apple Silicon and Intel.
+- **Any interface, any channel.** Choose the device and the input (shown with names like "Analogue 1") from the menu bar.
+- **Mix two inputs** into one, for example mic plus guitar.
+- **Gain and a soft limiter**, so a quiet mic still works with Krisp noise suppression.
+- **No clicks over long calls.** A drift-compensating resampler keeps the interface clock and the virtual mic in sync.
+- **Lightweight.** It runs only while an app is using the mic and never changes your interface's settings, so your DAW is safe.
+- **Clean uninstall** with one command, which leaves nothing behind.
+- English and Russian interface. Universal binary for Apple Silicon and Intel.
 
 ### Install
 
