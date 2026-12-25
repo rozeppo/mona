@@ -1,5 +1,5 @@
 # Mona - build everything with Xcode Command Line Tools only.
-VERSION   := 1.0.0
+VERSION   := 1.0.1
 HOMEPAGE  ?=
 ARCHS     ?= -arch arm64 -arch x86_64
 MINOS     := -mmacosx-version-min=11.0

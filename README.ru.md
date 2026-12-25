@@ -14,7 +14,9 @@
 ![macOS](https://img.shields.io/badge/macOS-11%2B-black?logo=apple)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 
-[**Скачать**](https://github.com/taksovpallo/mona/releases/latest) · [Как это работает](#как-это-работает) · [Вопросы](#вопросы)
+<a href="https://github.com/taksovpallo/mona/releases/latest/download/Mona.pkg"><img src="https://img.shields.io/badge/%D0%A1%D0%BA%D0%B0%D1%87%D0%B0%D1%82%D1%8C%20%D0%B4%D0%BB%D1%8F%20macOS-Mona.pkg-e6c987?style=for-the-badge&logo=apple&logoColor=white" alt="Скачать для macOS"></a>
+
+[Все версии](https://github.com/taksovpallo/mona/releases) · [Как это работает](#как-это-работает) · [Вопросы](#вопросы)
 
 </div>
 
@@ -40,7 +42,7 @@
 
 ## Установка
 
-1. Скачайте **`Mona-x.y.z.pkg`** со [страницы релизов](https://github.com/taksovpallo/mona/releases/latest) и откройте его.
+1. Скачайте **[Mona.pkg](https://github.com/taksovpallo/mona/releases/latest/download/Mona.pkg)** и откройте его.
 2. Установщик пока не заверен Apple, поэтому macOS может его заблокировать. Откройте
    **Системные настройки → Конфиденциальность и безопасность**, нажмите **«Всё равно открыть»** и запустите установщик снова.
 3. Когда macOS спросит доступ к микрофону для Mona, нажмите **«Разрешить»**.

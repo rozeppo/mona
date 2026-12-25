@@ -15,7 +15,9 @@
 ![Apple Silicon & Intel](https://img.shields.io/badge/Apple%20Silicon%20%26%20Intel-universal-555)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 
-[**Download**](https://github.com/taksovpallo/mona/releases/latest) · [How it works](#how-it-works) · [FAQ](#faq)
+<a href="https://github.com/taksovpallo/mona/releases/latest/download/Mona.pkg"><img src="https://img.shields.io/badge/Download%20for%20macOS-Mona.pkg-e6c987?style=for-the-badge&logo=apple&logoColor=white" alt="Download for macOS"></a>
+
+[All releases](https://github.com/taksovpallo/mona/releases) · [How it works](#how-it-works) · [FAQ](#faq)
 
 </div>
 
@@ -40,7 +42,7 @@ for example the XLR jack your mic is plugged into. It needs no BlackHole, no Loo
 
 ## Install
 
-1. Download **`Mona-x.y.z.pkg`** from the [latest release](https://github.com/taksovpallo/mona/releases/latest) and open it.
+1. Download **[Mona.pkg](https://github.com/taksovpallo/mona/releases/latest/download/Mona.pkg)** and open it.
 2. The package is not notarized yet, so macOS may block it. Open **System Settings → Privacy & Security**,
    click **Open Anyway** next to Mona, and run the installer again.
 3. Click **Allow** when macOS asks for Microphone access for Mona.

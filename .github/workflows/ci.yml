@@ -28,6 +28,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           cd build
-          shasum -a 256 Mona-*.pkg > SHA256SUMS.txt
-          gh release create "${GITHUB_REF_NAME}" Mona-*.pkg SHA256SUMS.txt \
+          cp Mona-*.pkg Mona.pkg          # stable name: releases/latest/download/Mona.pkg
+          shasum -a 256 Mona.pkg > SHA256SUMS.txt
+          gh release create "${GITHUB_REF_NAME}" Mona.pkg SHA256SUMS.txt \
             --title "Mona ${GITHUB_REF_NAME#v}" --notes-file ../CHANGELOG.md

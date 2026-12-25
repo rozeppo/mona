@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.0.1 — 2026-12-26
+
+- Updates no longer restart the macOS audio service when the driver is unchanged.
+- The release file is now always called `Mona.pkg`, so the download link stays the same.
+
 ## 1.0.0 — 2026-12-26
 
 - The audio bridge runs in a background process without UI, and the menu bar is a separate process.

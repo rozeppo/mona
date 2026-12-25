@@ -19,7 +19,7 @@
 #include "dsp.h"
 #include "mona.h"
 
-#define CM_VERSION      "1.0.0"
+#define CM_VERSION      "1.0.1"
 #define kMonoUID        "Mona_UID"
 #define kFeedUID        "Mona_Feed_UID"
 #define kDriverBundleID "com.github.mona.driver"
