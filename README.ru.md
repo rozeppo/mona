@@ -8,15 +8,15 @@
 
 **Чистый моно-микрофон для Discord на macOS из любого канала любой аудиокарты.**
 
-[![Build](https://github.com/taksovpallo/mona/actions/workflows/ci.yml/badge.svg)](https://github.com/taksovpallo/mona/actions/workflows/ci.yml)
-[![Release](https://img.shields.io/github/v/release/taksovpallo/mona?color=e6c987)](https://github.com/taksovpallo/mona/releases/latest)
-[![Downloads](https://img.shields.io/github/downloads/taksovpallo/mona/total?color=50684f)](https://github.com/taksovpallo/mona/releases)
+[![Build](https://github.com/roozeppo/mona/actions/workflows/ci.yml/badge.svg)](https://github.com/roozeppo/mona/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/roozeppo/mona?color=e6c987)](https://github.com/roozeppo/mona/releases/latest)
+[![Downloads](https://img.shields.io/github/downloads/roozeppo/mona/total?color=50684f)](https://github.com/roozeppo/mona/releases)
 ![macOS](https://img.shields.io/badge/macOS-11%2B-black?logo=apple)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 
-<a href="https://github.com/taksovpallo/mona/releases/latest/download/Mona.pkg"><img src="https://img.shields.io/badge/%D0%A1%D0%BA%D0%B0%D1%87%D0%B0%D1%82%D1%8C%20%D0%B4%D0%BB%D1%8F%20macOS-Mona.pkg-e6c987?style=for-the-badge&logo=apple&logoColor=white" alt="Скачать для macOS"></a>
+<a href="https://github.com/roozeppo/mona/releases/latest/download/Mona.pkg"><img src="https://img.shields.io/badge/%D0%A1%D0%BA%D0%B0%D1%87%D0%B0%D1%82%D1%8C%20%D0%B4%D0%BB%D1%8F%20macOS-Mona.pkg-e6c987?style=for-the-badge&logo=apple&logoColor=white" alt="Скачать для macOS"></a>
 
-[Все версии](https://github.com/taksovpallo/mona/releases) · [Как это работает](#как-это-работает) · [Вопросы](#вопросы)
+[Все версии](https://github.com/roozeppo/mona/releases) · [Как это работает](#как-это-работает) · [Вопросы](#вопросы)
 
 </div>
 
@@ -42,7 +42,7 @@
 
 ## Установка
 
-1. Скачайте **[Mona.pkg](https://github.com/taksovpallo/mona/releases/latest/download/Mona.pkg)** и откройте его.
+1. Скачайте **[Mona.pkg](https://github.com/roozeppo/mona/releases/latest/download/Mona.pkg)** и откройте его.
 2. Установщик пока не заверен Apple, поэтому macOS может его заблокировать. Откройте
    **Системные настройки → Конфиденциальность и безопасность**, нажмите **«Всё равно открыть»** и запустите установщик снова.
 3. Когда macOS спросит доступ к микрофону для Mona, нажмите **«Разрешить»**.
@@ -114,7 +114,7 @@ mona on | off
 Нужны только Xcode Command Line Tools (`xcode-select --install`).
 
 ```sh
-git clone https://github.com/taksovpallo/mona && cd mona
+git clone https://github.com/roozeppo/mona && cd mona
 make test && ./install.sh
 ```
 

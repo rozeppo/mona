@@ -8,16 +8,16 @@
 
 **A clean mono microphone for Discord on macOS, made from any channel of any audio interface.**
 
-[![Build](https://github.com/taksovpallo/mona/actions/workflows/ci.yml/badge.svg)](https://github.com/taksovpallo/mona/actions/workflows/ci.yml)
-[![Release](https://img.shields.io/github/v/release/taksovpallo/mona?color=e6c987)](https://github.com/taksovpallo/mona/releases/latest)
-[![Downloads](https://img.shields.io/github/downloads/taksovpallo/mona/total?color=50684f)](https://github.com/taksovpallo/mona/releases)
+[![Build](https://github.com/roozeppo/mona/actions/workflows/ci.yml/badge.svg)](https://github.com/roozeppo/mona/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/roozeppo/mona?color=e6c987)](https://github.com/roozeppo/mona/releases/latest)
+[![Downloads](https://img.shields.io/github/downloads/roozeppo/mona/total?color=50684f)](https://github.com/roozeppo/mona/releases)
 ![macOS](https://img.shields.io/badge/macOS-11%2B-black?logo=apple)
 ![Apple Silicon & Intel](https://img.shields.io/badge/Apple%20Silicon%20%26%20Intel-universal-555)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 
-<a href="https://github.com/taksovpallo/mona/releases/latest/download/Mona.pkg"><img src="https://img.shields.io/badge/Download%20for%20macOS-Mona.pkg-e6c987?style=for-the-badge&logo=apple&logoColor=white" alt="Download for macOS"></a>
+<a href="https://github.com/roozeppo/mona/releases/latest/download/Mona.pkg"><img src="https://img.shields.io/badge/Download%20for%20macOS-Mona.pkg-e6c987?style=for-the-badge&logo=apple&logoColor=white" alt="Download for macOS"></a>
 
-[All releases](https://github.com/taksovpallo/mona/releases) · [How it works](#how-it-works) · [FAQ](#faq)
+[All releases](https://github.com/roozeppo/mona/releases) · [How it works](#how-it-works) · [FAQ](#faq)
 
 </div>
 
@@ -42,7 +42,7 @@ for example the XLR jack your mic is plugged into. It needs no BlackHole, no Loo
 
 ## Install
 
-1. Download **[Mona.pkg](https://github.com/taksovpallo/mona/releases/latest/download/Mona.pkg)** and open it.
+1. Download **[Mona.pkg](https://github.com/roozeppo/mona/releases/latest/download/Mona.pkg)** and open it.
 2. The package is not notarized yet, so macOS may block it. Open **System Settings → Privacy & Security**,
    click **Open Anyway** next to Mona, and run the installer again.
 3. Click **Allow** when macOS asks for Microphone access for Mona.
@@ -132,7 +132,7 @@ mona on | off
 Needs only the Xcode Command Line Tools (`xcode-select --install`).
 
 ```sh
-git clone https://github.com/taksovpallo/mona && cd mona
+git clone https://github.com/roozeppo/mona && cd mona
 make test       # DSP simulation (drift, rate conversion, clicks) + the driver loaded with a mock HAL
 ./install.sh    # build and install (asks for your password)
 make dist       # build/Mona-x.y.z.pkg
