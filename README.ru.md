@@ -6,7 +6,7 @@
 
 # Mona
 
-**Чистый моно-микрофон для Discord на macOS из любого канала любой аудиокарты.**
+**Убирает хрип, обрывы и «робота» в микрофоне десктопного Discord на macOS с USB-аудиокартами.**
 
 [![Build](https://github.com/rozeppo/mona/actions/workflows/ci.yml/badge.svg)](https://github.com/rozeppo/mona/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/rozeppo/mona?color=e6c987)](https://github.com/rozeppo/mona/releases/latest)

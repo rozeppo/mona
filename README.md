@@ -6,7 +6,7 @@
 
 # Mona
 
-**A clean mono microphone for Discord on macOS, made from any channel of any audio interface.**
+**Fixes crackling, dropouts and robotic microphone sound in the Discord desktop app on macOS with USB audio interfaces.**
 
 [![Build](https://github.com/rozeppo/mona/actions/workflows/ci.yml/badge.svg)](https://github.com/rozeppo/mona/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/rozeppo/mona?color=e6c987)](https://github.com/rozeppo/mona/releases/latest)
