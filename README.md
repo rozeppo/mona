@@ -55,7 +55,6 @@ When you log in, Mona starts on its own.
 ## The menu
 
 | | |
-
 |---|---|
 | **Status** | Running · Ready · Off · Interface not connected |
 | **Level** | Live input meter, so you can see your voice arriving |
