@@ -14,7 +14,7 @@
 ![macOS](https://img.shields.io/badge/macOS-11%2B-black?logo=apple)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 
-<a href="https://github.com/roozeppo/mona/releases/latest/download/Mona.pkg"><img src="https://img.shields.io/badge/%D0%A1%D0%BA%D0%B0%D1%87%D0%B0%D1%82%D1%8C%20%D0%B4%D0%BB%D1%8F%20macOS-Mona.pkg-e6c987?style=for-the-badge&logo=apple&logoColor=white" alt="Скачать для macOS"></a>
+<a href="https://github.com/roozeppo/mona/releases/latest/download/Mona.pkg"><img src="assets/download-ru.svg" width="352" alt="Скачать для macOS"></a>
 
 [Все версии](https://github.com/roozeppo/mona/releases) · [Как это работает](#как-это-работает) · [Вопросы](#вопросы)
 

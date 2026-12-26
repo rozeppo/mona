@@ -15,7 +15,7 @@
 ![Apple Silicon & Intel](https://img.shields.io/badge/Apple%20Silicon%20%26%20Intel-universal-555)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 
-<a href="https://github.com/roozeppo/mona/releases/latest/download/Mona.pkg"><img src="https://img.shields.io/badge/Download%20for%20macOS-Mona.pkg-e6c987?style=for-the-badge&logo=apple&logoColor=white" alt="Download for macOS"></a>
+<a href="https://github.com/roozeppo/mona/releases/latest/download/Mona.pkg"><img src="assets/download.svg" width="352" alt="Download for macOS"></a>
 
 [All releases](https://github.com/roozeppo/mona/releases) · [How it works](#how-it-works) · [FAQ](#faq)
 
