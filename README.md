@@ -54,15 +54,36 @@ When you log in, Mona starts on its own.
 
 ## The menu
 
-| | |
-|---|---|
-| **Status** | Running · Ready · Off · Interface not connected |
-| **Level** | Live input meter, so you can see your voice arriving |
-| **Input / Channel** | Any input device on your Mac and any of its channels |
-| **Mix with** | Average a second channel into the mono signal |
-| **Gain** | −6 to +30 dB |
-| **Limiter** | Soft peak limiter at −1 dBFS |
-| **Enabled** | Off = Mona is silent and leaves the interface alone |
+<table>
+  <tr>
+    <td><strong>Status</strong></td>
+    <td>Running · Ready · Off · Interface not connected</td>
+  </tr>
+  <tr>
+    <td><strong>Level</strong></td>
+    <td>Live input meter, so you can see your voice arriving</td>
+  </tr>
+  <tr>
+    <td><strong>Input / Channel</strong></td>
+    <td>Any input device on your Mac and any of its channels</td>
+  </tr>
+  <tr>
+    <td><strong>Mix with</strong></td>
+    <td>Average a second channel into the mono signal</td>
+  </tr>
+  <tr>
+    <td><strong>Gain</strong></td>
+    <td>–6 to +30 dB</td>
+  </tr>
+  <tr>
+    <td><strong>Limiter</strong></td>
+    <td>Soft peak limiter at –1 dBFS</td>
+  </tr>
+  <tr>
+    <td><strong>Enabled</strong></td>
+    <td>Off = Mona is silent and leaves the interface alone</td>
+  </tr>
+</table>
 
 ## How it works
 
