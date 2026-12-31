@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.4.2 — 2027-01-01
+
+- **You hear an app's effects too, not only the mic:** with "Heard on: as usual" an app played through Mona only when its volume was changed or it was muted, so at 100 % its effects reached the mic but not your ears. Now any effect or plugin switched on in its chain also sends it through Mona to the Mac's output. The sidebar says what happens: "with effects", "to mic", or both.
+- **Compressor and tube compressor swapped:** the compressor moves to the wide middle of the bottom row, so its display (now as wide as the room left of the knobs) and its six knobs sit side by side; the tube compressor moves to the top right: a big VU meter on top with GR / OUTPUT under it, the model switch, Drive and Mix in one row at the bottom.
+
 ## 1.4.1 — 2027-01-01
 
 - **GitHub builds work again:** since the shape menu got pictures, the release build failed on GitHub (its SDK has no macOS 27 `preferredImageVisibility`), so 1.4.0 got no package. The property is now set by name at run time: it compiles on any SDK, and macOS 27 still shows the pictures.

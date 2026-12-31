@@ -5254,13 +5254,15 @@ static NSString *ChanName(NSString *uid, int c) {
     [self.plugs setNeedsDisplay:YES];
     // two rows of modules
     CGFloat top = 182, gap = 14, avail = S.height - top - 20 - gap, r1 = floor(avail * 0.53), r2 = avail - r1;
-    CGFloat compW = MIN(420, MAX(360, floor(W * 0.31))), eqW = W - compW - gap;   // the EQ gets the room: its log scale needs width up to 30k
+    // Top: EQ and the tube compressor (a meter you glance at). Bottom, in the middle: the compressor, wide, so its
+    // display and six knobs sit side by side where they are easy to set (the owner's layout, 01.01.2027).
+    CGFloat tubeW = MIN(420, MAX(360, floor(W * 0.31))), eqW = W - tubeW - gap;   // the EQ gets the room: its log scale needs width up to 30k
     self.eqPanel.frame = NSMakeRect(x0, top, eqW, r1);
-    self.compPanel.frame = NSMakeRect(x0 + eqW + gap, top, compW, r1);
-    CGFloat y2 = top + r1 + gap, dynW = 246, fxW = 410, tubeW = W - dynW - fxW - 2 * gap;
+    self.tubePanel.frame = NSMakeRect(x0 + eqW + gap, top, tubeW, r1);
+    CGFloat y2 = top + r1 + gap, dynW = 246, fxW = 410, compW = W - dynW - fxW - 2 * gap;
     self.dynPanel.frame = NSMakeRect(x0, y2, dynW, r2);
-    self.tubePanel.frame = NSMakeRect(x0 + dynW + gap, y2, tubeW, r2);
-    self.fxPanel.frame = NSMakeRect(x0 + dynW + tubeW + 2 * gap, y2, fxW, r2);
+    self.compPanel.frame = NSMakeRect(x0 + dynW + gap, y2, compW, r2);
+    self.fxPanel.frame = NSMakeRect(x0 + dynW + compW + 2 * gap, y2, fxW, r2);
 
     // EQ: analyser options right of the title, display, band tabs, the strip of the selected band
     CGFloat lx = eqW - 16 - self.freezeBtn.frame.size.width;
@@ -5276,7 +5278,7 @@ static NSString *ChanName(NSString *uid, int c) {
     [self placePop];
     // compressor: curve and GR meter on the left, knobs in a 3 x 2 grid on the right
     CGFloat kw = self.compKnobs[0].frame.size.width, kh = self.compKnobs[0].frame.size.height;
-    CGFloat gridW = 2 * kw + 4, curveW = compW - gridW - 18 - 40, curveH = r1 - 54;
+    CGFloat gridW = 2 * kw + 4, curveW = compW - gridW - 18 - 40, curveH = r2 - 54;   // the display takes all the width left of the knobs
     self.transfer.frame = NSMakeRect(16, 40, curveW, curveH);
     self.compGR.frame = NSMakeRect(16 + curveW + 8, 40, 14, curveH);
     CGFloat rowGap = MAX(0, MIN(14, (curveH - 3 * kh) / 2)), gx = compW - gridW - 8, gy = 40 + MAX(0, (curveH - 3 * kh - 2 * rowGap) / 2);
@@ -5298,15 +5300,19 @@ static NSString *ChanName(NSString *uid, int c) {
     [self.tubeDef setFrameOrigin:NSMakePoint(self.tubePanel.titleEnd + 14, 10)];
     [self.fxDef setFrameOrigin:NSMakePoint(self.fxPanel.titleEnd + 14, 10)];
     Row(self.dsKnobs, 30, dynW - 30, dsTop + 24);
-    // tube: VU left, model switch and knobs right
-    CGFloat side = 170, vuW = MIN(360, MIN(tubeW - side - 28, (r2 - 82) * 1.6)), vuH = vuW / 1.6;   // a meter has a real size
-    CGFloat cwMax = 240, ox = MAX(18, floor((tubeW - (vuW + 10 + cwMax)) / 2));                          // the group sits centred
-    self.vu.frame = NSMakeRect(ox, 40 + MAX(0, (r2 - 82 - vuH) / 2), vuW, vuH);
+    // tube: a big VU on top with GR / OUTPUT under it, the model switch, Drive and Mix in one row at the bottom
+    CGFloat mh = self.model.frame.size.height, th = self.tubeKnobs[0].frame.size.height;
+    CGFloat rowTop = r1 - MAX(mh, th) - 12;                            // knobs sit on the bottom edge
+    CGFloat vuW = MIN(380, MIN(tubeW - 36, (rowTop - 40 - 34) * 1.6)), vuH = vuW / 1.6;   // a meter has a real size
+    CGFloat ox = floor((tubeW - vuW) / 2);
+    self.vu.frame = NSMakeRect(ox, 40, vuW, vuH);
     [self.vuGR setFrameOrigin:NSMakePoint(ox + 6, NSMaxY(self.vu.frame) + 10)];
     [self.vuOut setFrameOrigin:NSMakePoint(ox + 6 + self.vuGR.frame.size.width + 18, NSMaxY(self.vu.frame) + 10)];
-    CGFloat cx = ox + vuW + 10, cw = MIN(cwMax, tubeW - cx - 10);
-    [self.model setFrameOrigin:NSMakePoint(cx + (cw - self.model.frame.size.width) / 2, 30)];
-    Row(self.tubeKnobs, cx - 4, cx + cw + 4, MIN(30 + self.model.frame.size.height + 4, r2 - self.tubeKnobs[0].frame.size.height - 12));
+    CGFloat tw = self.model.frame.size.width + 2 * self.tubeKnobs[0].frame.size.width, gapK = MIN(24, MAX(0, (tubeW - 24 - tw) / 2));
+    CGFloat kx = floor((tubeW - tw - 2 * gapK) / 2);
+    [self.model setFrameOrigin:NSMakePoint(kx, rowTop + MAX(0, th - mh))];   // bottoms line up
+    kx += self.model.frame.size.width + gapK;
+    for (MKKnob *k in self.tubeKnobs) { [k setFrameOrigin:NSMakePoint(kx, rowTop + MAX(0, mh - th))]; kx += k.frame.size.width + gapK; }
     // effects
     CGFloat tx = 18;
     CGFloat slot = (fxW - 2 * tx) / MAX(1, (CGFloat)self.fxTabs.count);   // equal slots: nothing runs past the edge
@@ -5361,6 +5367,10 @@ static NSString *ChanName(NSString *uid, int c) {
         NSMutableDictionary *m = [r mutableCopy];
         chain_entry *ce = chain_entry_find(&_f, [r[@"key"] UTF8String], false);
         m[@"fx"] = @(ce ? CountFx(&ce->p) + ce->nplug : 0);
+        if (r[@"playing"]) {                                           // a running app: does its sound go through effects?
+            BOOL fx = ce && ce->p.on > 0.5f && [m[@"fx"] intValue] > 0;
+            m[@"sub"] = AppSub(r[@"key"], [r[@"playing"] boolValue], [r[@"live"] boolValue] ? @{r[@"key"]: @1} : @{}, fx);
+        }
         [rows addObject:m];
     }
     if (![rows isEqualToArray:self.side.rows]) { self.side.rows = rows; [self.side setNeedsDisplay:YES]; }
@@ -5644,8 +5654,11 @@ static NSString *PluginStatePath(uint32_t pid) { char p[1200]; ph_state_path(pid
     }
     [self sync];
 }
-static NSString *AppSub(NSString *b, BOOL playing, NSDictionary *spec) {
+// What happens to the app's sound: effects (you hear them, and so does the mic when TO MIC is on), to mic, or neither.
+static NSString *AppSub(NSString *b, BOOL playing, NSDictionary *spec, BOOL fx) {
+    if (spec[b] && fx) return SS(@"с эффектами · в микрофоне", @"with effects · to mic");
     if (spec[b]) return SS(@"в микрофоне", @"to mic");
+    if (fx) return SS(@"с эффектами", @"with effects");
     return playing ? SS(@"играет", @"playing") : SS(@"запущена", @"running");
 }
 - (void)fillTargets {
@@ -5689,7 +5702,8 @@ static NSString *AppSub(NSString *b, BOOL playing, NSDictionary *spec) {
         NSString *b = e[@"bundle"];
         if (!b.length || [seen containsObject:b]) continue;
         [seen addObject:b];
-        [rows addObject:@{@"key": b, @"name": e[@"name"] ?: NameOfApp(b), @"sub": AppSub(b, [e[@"playing"] boolValue], spec), @"live": @(spec[b] != nil), @"icon": IconOfApp(b)}];
+        [rows addObject:@{@"key": b, @"name": e[@"name"] ?: NameOfApp(b), @"sub": AppSub(b, [e[@"playing"] boolValue], spec, NO), @"live": @(spec[b] != nil),
+                          @"playing": @([e[@"playing"] boolValue]), @"icon": IconOfApp(b)}];   // updateSideBadges adds "with effects"
     }
     for (int i = 0; i < _f.n; i++) {
         NSString *b = [NSString stringWithUTF8String:_f.e[i].name];

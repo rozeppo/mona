@@ -358,7 +358,10 @@ static NSString *routes_with_volume(const char *routes) {
     NSString *def = nil;
     for (int i = 0; i < gCh.n; i++) {
         const chain_entry *e = &gCh.e[i];
-        if (!strcmp(e->name, "voice") || (e->p.vol == 1 && e->p.mute < 0.5f)) continue;
+        // The app plays through Mona (and you hear its effects) when its volume is changed, it is muted, or any
+        // effect or plugin of its chain is on; otherwise its sound goes straight to the output, untouched.
+        bool plug = false; for (int k = 0; k < e->nplug; k++) if (e->plug[k].on && e->p.on > 0.5f) plug = true;
+        if (!strcmp(e->name, "voice") || (e->p.vol == 1 && e->p.mute < 0.5f && !chain_active(&e->p) && !plug)) continue;
         NSString *b = [NSString stringWithUTF8String:e->name];
         if ([routed containsObject:b]) continue;
         if (!def && !(def = default_output_uid())) break;
