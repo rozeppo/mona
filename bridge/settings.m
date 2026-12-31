@@ -1167,8 +1167,8 @@ static const float kRanges[] = {3, 6, 12, 30};
     return r;
 }
 - (float)curRange { return _rCache > 0 ? _rCache : [self shownRange:[self P]]; }   // worked out once per frame while drawing
-- (CGFloat)yOf:(double)db { NSRect a = self.plot; return NSMidY(a) + db / ([self curRange] * 1.08) * a.size.height / 2; }
-- (double)dbOf:(CGFloat)y { NSRect a = self.plot; return (y - NSMidY(a)) / (a.size.height / 2) * [self curRange] * 1.08; }
+- (CGFloat)yOf:(double)db { NSRect a = self.plot; return NSMidY(a) + db / ([self curRange] * 1.15) * a.size.height / 2; }
+- (double)dbOf:(CGFloat)y { NSRect a = self.plot; return (y - NSMidY(a)) / (a.size.height / 2) * [self curRange] * 1.15; }
 - (CGFloat)specY:(float)db { NSRect pl = self.plot; float v = fminf(fmaxf((db + self.anaRange) / self.anaRange, 0), 1); return pl.origin.y + v * pl.size.height * 0.94; }
 - (double)specHz:(int)i { return 20 * pow(1000, (i + 0.5) / (double)self.specN); }
 - (float)liveDb:(int)i p:(chain_params *)p { return p->eq_db[i] + (self.dyn && BandDyn(p, i) && p->eq_dynoff[i] < 0.5f ? self.dyn[i] : 0); }
@@ -1236,12 +1236,21 @@ static int FreeBand(const chain_params *p) { for (int b = 0; b < CHAIN_BANDS; b+
     NSRect pl = self.plot;
     CGContextRef g = NSGraphicsContext.currentContext.CGContext;
     _rCache = 0;
-    float R = [self shownRange:p], lim = R * 1.08f;
+    float R = [self shownRange:p], lim = R * 1.15f;
     _rCache = R;
     NSFont *gf = FM(9, NSFontWeightMedium);
     BOOL grab = self.grabbing;
-    // frequency grid: 1-2-5 steps (all of 1..9 when zoomed in), labels where they fit
-    CGFloat lastLbl = -1e9;
+    // frequency grid: 1-2-5 steps (all of 1..9 when zoomed in), labels where they fit.
+    // The whole range is labelled 5 … 30k: the two end labels sit flush inside the frame and win over a neighbour that would touch them.
+    BOOL whole = _f0 <= EQ_F0 * 1.01 && _f1 >= EQ_F1 * 0.99;
+    NSDictionary *ga = @{NSFontAttributeName: gf};
+    CGFloat endL = whole ? pl.origin.x + 2 + [@"5" sizeWithAttributes:ga].width : -1e9;
+    CGFloat endR = whole ? NSMaxX(pl) - 2 - [@"30k" sizeWithAttributes:ga].width : 1e9;
+    if (whole && !self.piano) {
+        Text(@"5", NSMakePoint(pl.origin.x + 2, pl.origin.y - 15), gf, kFaint, 0, 0);
+        Text(@"30k", NSMakePoint(NSMaxX(pl) - 2, pl.origin.y - 15), gf, kFaint, 2, 0);
+    }
+    CGFloat lastLbl = endL;
     for (double dec = 1; dec <= 10000; dec *= 10) for (int m = 1; m <= 9; m++) {
         double f = dec * m; if (f < _f0 || f > _f1) continue;
         CGFloat x = round([self xOf:f]);
@@ -1249,15 +1258,16 @@ static int FreeBand(const chain_params *p) { for (int b = 0; b < CHAIN_BANDS; b+
         double perOct = pl.size.width / log2(_f1 / _f0);
         if (!major && perOct < 90) continue;
         [RGB(0xffffff, m == 1 ? 0.06 : 0.035) setFill]; FillOver(NSMakeRect(x, pl.origin.y, 1, pl.size.height));
-        BOOL edge = x - pl.origin.x < 14 || NSMaxX(pl) - x < 14;        // nothing printed against the frame
-        BOOL whole = _f0 <= EQ_F0 * 1.01 && _f1 >= EQ_F1 * 0.99;
-        if (!self.piano && !edge && (!whole || (f >= 20 && f <= 20000)) && x - lastLbl > 30 && (major || perOct > 160)) {
-            [self freqLabel:f >= 1000 ? [NSString stringWithFormat:@"%gk", f / 1000] : [NSString stringWithFormat:@"%g", f] x:x plot:pl font:gf];
-            lastLbl = x;
-        }
+        if (self.piano || (whole && (f <= EQ_F0 * 1.01 || f >= EQ_F1 * 0.99)) || !(major || perOct > 160)) continue;
+        NSString *t = f >= 1000 ? [NSString stringWithFormat:@"%gk", f / 1000] : [NSString stringWithFormat:@"%g", f];
+        CGFloat w = [t sizeWithAttributes:ga].width;
+        CGFloat lx = fmin(fmax(x - w / 2, pl.origin.x + 2), NSMaxX(pl) - 2 - w);
+        if (lx < lastLbl + 8 || lx + w > endR - 8) continue;           // a clear gap to the label before and to 30k
+        Text(t, NSMakePoint(lx, pl.origin.y - 15), gf, kFaint, 0, 0);
+        lastLbl = lx + w;
     }
     // gold EQ scale, then the grey analyser scale, both on the right
-    float stp = R <= 3 ? 1 : R <= 6 ? 2 : R <= 12 ? 3 : 6;
+    float stp = R <= 3 ? 1 : R <= 6 ? 2 : R <= 12 ? 3 : 10;   // 30 dB: +20 +10 0 -10 -20, as in Pro-Q 3
     for (float db = -R + stp; db < R - 0.01f; db += stp) {
         CGFloat y = round([self yOf:db]);
         [RGB(0xffffff, fabsf(db) < 0.01f ? 0.11 : 0.04) setFill]; FillOver(NSMakeRect(pl.origin.x, y, pl.size.width, 1));
@@ -1410,12 +1420,6 @@ static int FreeBand(const chain_params *p) { for (int b = 0; b < CHAIN_BANDS; b+
     [self drawStrip:p plot:pl];
     _rCache = 0;
 }
-// a frequency label centred on its line, pushed inside the display at the two ends
-- (void)freqLabel:(NSString *)t x:(CGFloat)x plot:(NSRect)pl font:(NSFont *)f {
-    CGFloat w = [t sizeWithAttributes:@{NSFontAttributeName: f}].width;
-    CGFloat lx = fmin(fmax(x - w / 2, pl.origin.x + 2), NSMaxX(pl) - 2 - w);
-    Text(t, NSMakePoint(lx, pl.origin.y - 15), f, kFaint, 0, 0);
-}
 static void ScaleText(NSString *t, NSPoint p, NSFont *f, NSColor *c) {   // right-aligned at p
     Text(t, p, f, c, 2, 0);
 }
@@ -1423,8 +1427,8 @@ static void ScaleText(NSString *t, NSPoint p, NSFont *f, NSColor *c) {   // righ
 - (void)drawScales:(float)R plot:(NSRect)pl {
     NSFont *gf = FM(9, NSFontWeightMedium), *af = FM(8.5, NSFontWeightMedium);
     CGFloat xa = NSMaxX(pl) - 4, xg = xa - 30;
-    float stp = R <= 3 ? 1 : R <= 6 ? 2 : R <= 12 ? 3 : 6;
-    CGFloat top = NSMaxY(pl) - 24;                                       // below the range button
+    float stp = R <= 3 ? 1 : R <= 6 ? 2 : R <= 12 ? 3 : 10;   // 30 dB: +20 +10 0 -10 -20, as in Pro-Q 3
+    CGFloat top = NSMaxY(pl) - 19;                                       // below the range button
     for (float db = -R + stp; db < R - 0.01f; db += stp) if ([self yOf:fabsf(db)] + 6 < top)   // in pairs, so the scale stays symmetric
         ScaleText(fabsf(db) < 0.01f ? @"0" : [NSString stringWithFormat:@"%+g", db], NSMakePoint(xg, round([self yOf:db]) - 6), gf, RGB(0xd9c07a, 0.9));
     if ((self.showSpec && self.spec) || (self.showPre && self.pre)) {
@@ -1435,9 +1439,9 @@ static void ScaleText(NSString *t, NSPoint p, NSFont *f, NSColor *c) {   // righ
 }
 - (void)drawRangeButton:(NSRect)pl {
     CGFloat xa = NSMaxX(pl) - 4;
-    NSString *rt = [NSString stringWithFormat:@"%g dB", self.range > 0 ? self.range : 12];
+    NSString *rt = [NSString stringWithFormat:@"%g dB", [self curRange]];   // the range shown now, also when it opened up by itself
     NSSize rs = [rt sizeWithAttributes:@{NSFontAttributeName: F(9, NSFontWeightBold)}];
-    _rangeHit = NSMakeRect(xa - rs.width - 14, NSMaxY(pl) - 19, rs.width + 14, 15);
+    _rangeHit = NSMakeRect(xa - rs.width - 14, NSMaxY(pl) - 17, rs.width + 14, 15);
     NSBezierPath *rb = [NSBezierPath bezierPathWithRoundedRect:_rangeHit xRadius:3 yRadius:3];
     [RGB(0x101214, 0.85) setFill]; [rb fill]; [RGB(0xffffff, 0.07) setFill]; [rb fill];
     Text([rt stringByAppendingString:@" ▾"], NSMakePoint(NSMidX(_rangeHit), _rangeHit.origin.y + 2), F(9, NSFontWeightBold), RGB(0xd9c07a, 1), 1, 0);
