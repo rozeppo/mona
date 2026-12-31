@@ -184,6 +184,121 @@ int main(void) {
         chain_params *v = chain_find(&f, "voice", false);
         CHECK(v && v->eq_type[4] == EQ_HIGHSHELF && v->eq_on[5] == 0, "old files: band 5 stays a high shelf, band 6 off");
     }
+    {   // Pro-Q 3 style bands: 24 of them, nine shapes, any slope
+        chain_params p; chain_defaults(&p);
+        #define ONE(b, ty, hz, db, q, sl) do { chain_defaults(&p); p.eq_on[b] = 1; p.eq_type[b] = ty; p.eq_hz[b] = hz; p.eq_db[b] = db; p.eq_q[b] = q; p.eq_slope[b] = sl; } while (0)
+        ONE(23, EQ_BELL, 1000, 9, 1, 12);
+        double c = chain_gain_db(&p, 1000, 0.1), far = chain_gain_db(&p, 100, 0.1);
+        CHECK(fabs(c - 9) < 0.3 && fabs(far) < 0.6, "band 24 bell +9: %.2f dB at 1 kHz, %.2f at 100 Hz", c, far);
+        ONE(7, EQ_BELL, 1000, -24, 1, 48);
+        double c48 = chain_gain_db(&p, 1000, 0.1), o48 = chain_gain_db(&p, 2000, 0.1);
+        ONE(7, EQ_BELL, 1000, -24, 1, 12);
+        double o12 = chain_gain_db(&p, 2000, 0.1);
+        CHECK(fabs(c48 + 24) < 0.6 && o48 > o12 + 3, "steep bell keeps its centre (%.1f dB) and narrows its skirt (%.1f vs %.1f dB an octave up)", c48, o48, o12);
+        ONE(2, EQ_LOWCUT, 200, 0, 1, 6);
+        double l6 = chain_gain_db(&p, 50, 0.1);
+        ONE(2, EQ_LOWCUT, 200, 0, 1, 96);
+        double l96 = chain_gain_db(&p, 100, 0.1), pass = chain_gain_db(&p, 2000, 0.1);
+        ONE(2, EQ_LOWCUT, 200, 0, 1, EQ_BRICKWALL);
+        double lbw = chain_gain_db(&p, 150, 0.1);
+        CHECK(l6 < -9 && l6 > -14 && l96 < -80 && fabs(pass) < 0.3 && lbw < l96 + 60 && lbw < -30,
+              "low cut: 6 dB/oct %.1f dB two octaves down, 96 dB/oct %.0f dB an octave down, passband %.2f, brickwall %.0f dB at 150 Hz", l6, l96, pass, lbw);
+        ONE(2, EQ_HIGHCUT, 2000, 0, 1, 24);
+        double hc = chain_gain_db(&p, 4000, 0.1), hp2 = chain_gain_db(&p, 200, 0.1);
+        CHECK(hc < -20 && fabs(hp2) < 0.3, "high cut 24 dB/oct: %.1f dB an octave up, %.2f dB below", hc, hp2);
+        ONE(4, EQ_NOTCH, 1000, 0, 4, 12);
+        double nc = chain_gain_db(&p, 1000, 0.1), no = chain_gain_db(&p, 500, 0.1);
+        CHECK(nc < -30 && fabs(no) < 1, "notch: %.0f dB at the centre, %.2f dB an octave down", nc, no);
+        ONE(4, EQ_BANDPASS, 1000, 0, 1, 12);
+        double bc = chain_gain_db(&p, 1000, 0.1), bo = chain_gain_db(&p, 100, 0.1);
+        CHECK(fabs(bc) < 0.4 && bo < -15, "band pass: %.2f dB at the centre, %.1f dB at 100 Hz", bc, bo);
+        ONE(4, EQ_TILT, 1000, 12, 0.7071f, 12);
+        double tl = chain_gain_db(&p, 30, 0.1), th = chain_gain_db(&p, 15000, 0.1);
+        CHECK(fabs(tl + 6) < 0.8 && fabs(th - 6) < 0.8, "tilt shelf +12: %.1f dB low, %.1f dB high", tl, th);
+        ONE(4, EQ_FLATTILT, 1000, 12, 1, 12);
+        double f1 = chain_gain_db(&p, 1000, 0.1), f8 = chain_gain_db(&p, 8000, 0.1), f125 = chain_gain_db(&p, 125, 0.1);
+        CHECK(fabs(f1) < 0.4 && f8 > 1.5 && f125 < -1.5 && fabs((f8 - f1) - (f1 - f125)) < 1.5, "flat tilt: 0 at 1 kHz, %+.1f at 8 kHz, %+.1f at 125 Hz", f8, f125);
+        ONE(4, EQ_LOWSHELF, 200, 9, 0.7071f, 48);
+        double s48lo = chain_gain_db(&p, 40, 0.1), s48hi = chain_gain_db(&p, 1000, 0.1);
+        CHECK(fabs(s48lo - 9) < 0.6 && fabs(s48hi) < 0.6, "48 dB/oct low shelf: %.1f dB below, %.2f dB above", s48lo, s48hi);
+        ONE(4, EQ_HIGHSHELF, 2000, -6, 0.7071f, 6);
+        double s6 = chain_gain_db(&p, 18000, 0.1);
+        CHECK(s6 < -4 && s6 > -6.5, "6 dB/oct high shelf -6: %.1f dB at 18 kHz", s6);
+        ONE(4, EQ_BELL, 1000, 20, 1, 12); p.eq_gq[4] = 1;
+        double gq = chain_gain_db(&p, 1500, 0.1);
+        ONE(4, EQ_BELL, 1000, 20, 1, 12);
+        double nogq = chain_gain_db(&p, 1500, 0.1);
+        CHECK(gq < nogq - 1, "gain-Q interaction narrows a big boost (%.1f vs %.1f dB off the centre)", gq, nogq);
+        ONE(4, EQ_BELL, 1000, 12, 1, 12); p.eq_autogain = 1;
+        double ag = chain_gain_db(&p, 1000, 0.1);
+        CHECK(ag < 11.5, "auto gain takes some level back (%.1f dB at the boost)", ag);
+        ONE(4, EQ_BELL, 1000, 10, 1, 12); p.eq_scale = 50;
+        double sc = chain_gain_db(&p, 1000, 0.1);
+        CHECK(fabs(sc - 5) < 0.3, "gain scale 50%%: %.2f dB", sc);
+        // auto threshold: a loud steady tone gets compressed only once it rises over its own level
+        ONE(4, EQ_BELL, 1000, 0, 1, 12); p.eq_range[4] = -12; p.eq_auto[4] = 1;
+        double au = chain_gain_db(&p, 1000, 0.1);
+        CHECK(au > -3, "auto threshold: a steady tone is left (mostly) alone, %.1f dB", au);
+        p.eq_dynoff[4] = 1;
+        chain_coefs cc; chain_design(&cc, &p, 48000);
+        CHECK(!cc.dyn[4], "bypass dynamics: the band is static");
+        // per-band stereo placement
+        ONE(4, EQ_BELL, 1000, -12, 1, 12);
+        double gl[EQ_PLACES], gr2[EQ_PLACES];
+        for (int pl = 0; pl < EQ_PLACES; pl++) {
+            p.eq_place[4] = pl; chain_design(&cc, &p, 48000);
+            chain_state a = {0}, b = {0}; chain_reset_side(&a, 48000, 0); chain_reset_side(&b, 48000, 1);
+            double si = 0, ol = 0, orr = 0;
+            for (int i = 0; i < 48000; i++) {
+                float s1 = 0.1f * sinf(2 * (float)M_PI * 1000 * i / 48000.0f), l = s1, r = s1 * 0.5f;   // a partly-panned tone
+                chain_run2(&cc, &a, &b, &l, &r);
+                if (i >= 36000) { si += (double)s1 * s1; ol += (double)l * l; orr += (double)r * r; }
+            }
+            gl[pl] = 10 * log10(ol / si); gr2[pl] = 10 * log10(orr / (si * 0.25));
+            chain_free(&a); chain_free(&b);
+        }
+        CHECK(fabs(gl[EQ_STEREO] + 12) < 0.4 && fabs(gr2[EQ_STEREO] + 12) < 0.4, "stereo band: both sides %.1f / %.1f dB", gl[EQ_STEREO], gr2[EQ_STEREO]);
+        CHECK(fabs(gl[EQ_LEFT] + 12) < 0.4 && fabs(gr2[EQ_LEFT]) < 0.2, "left band: L %.1f, R %.2f dB", gl[EQ_LEFT], gr2[EQ_LEFT]);
+        CHECK(fabs(gr2[EQ_RIGHT] + 12) < 0.4 && fabs(gl[EQ_RIGHT]) < 0.2, "right band: R %.1f, L %.2f dB", gr2[EQ_RIGHT], gl[EQ_RIGHT]);
+        CHECK(gl[EQ_MID] < -6 && gr2[EQ_MID] > gl[EQ_MID] - 20, "mid band cuts the shared part (L %.1f, R %.1f dB)", gl[EQ_MID], gr2[EQ_MID]);
+        CHECK(gl[EQ_SIDE] > -3 && gl[EQ_SIDE] < -0.2, "side band touches only the difference (L %.1f dB)", gl[EQ_SIDE]);
+        // files: bands past 6 and new keys round-trip
+        chain_file f = {0}; chain_parse(&f, "[voice]\neq17.on = 1\neq17.type = 5\neq17.slope = 48\neq17.place = 3\neq17.db = -27\nhpf.slope = 144\n");
+        chain_params *v = chain_find(&f, "voice", false);
+        CHECK(v && v->eq_on[16] == 1 && v->eq_type[16] == EQ_NOTCH && v->eq_slope[16] == 48 && v->eq_place[16] == EQ_MID && v->eq_db[16] == -27 && v->hpf_slope == EQ_BRICKWALL,
+              "new keys: band 17 notch 48 dB/oct mid, -27 dB, brickwall high-pass");
+        static char out[1 << 16]; chain_write(&f, out, sizeof out);
+        CHECK(strstr(out, "eq17.place = 3") && !strstr(out, "eq18."), "written back: only what differs");
+        // the old 12/24/48 cut slopes are still exactly Butterworth
+        chain_defaults(&p); p.hpf_on = 1; p.hpf_hz = 100; p.hpf_slope = 24;
+        double h24 = chain_gain_db(&p, 100, 0.1);
+        CHECK(fabs(h24 + 3) < 0.3, "24 dB/oct high-pass: -3 dB at the corner (%.2f)", h24);
+        // no NaN or blow-up when every band is on at extremes
+        chain_defaults(&p);
+        for (int b = 0; b < CHAIN_BANDS; b++) { p.eq_on[b] = 1; p.eq_type[b] = b % EQ_TYPES; p.eq_hz[b] = 10 * powf(3000, b / 23.0f); p.eq_db[b] = (b % 2 ? 30 : -30); p.eq_q[b] = b % 3 ? 40 : 0.025f; p.eq_slope[b] = b % 2 ? 96 : 6; p.eq_range[b] = b % 4 ? 0 : -30; }
+        chain_design(&cc, &p, 44100);
+        chain_state a = {0}; chain_reset(&a, 44100); bool fin = true;
+        for (int i = 0; i < 44100; i++) { float y = chain_run(&cc, &a, 0.5f * sinf(i * 0.013f * (1 + i / 20000.0f))); if (!isfinite(y)) fin = false; }
+        chain_free(&a);
+        CHECK(fin, "24 bands at extreme settings stay finite");
+        ONE(4, EQ_BELL, 1000, 9, 1, 12); p.eq_act[4] = 0;
+        double by = chain_gain_db(&p, 1000, 0.1);
+        CHECK(fabs(by) < 0.01, "bypassed band (act 0) does nothing: %.3f dB", by);
+        // Natural: analog-matched bells and shelves, no cramping toward Nyquist
+        ONE(4, EQ_BELL, 15000, 12, 1, 12);
+        double dig = chain_gain_db(&p, 20000, 0.1);
+        p.eq_natural = 1;
+        double nat = chain_gain_db(&p, 20000, 0.1), natc = chain_gain_db(&p, 15000, 0.1), natl = chain_gain_db(&p, 1000, 0.1);
+        double W = 20000 / 15000.0, A = pow(10, 12 / 40.0), an = 10 * log10((pow(1 - W * W, 2) + pow(W * A, 2)) / (pow(1 - W * W, 2) + pow(W / A, 2)));
+        CHECK(fabs(nat - an) < 1.0 && fabs(dig - an) > 3 && fabs(natc - 12) < 0.4 && fabs(natl) < 0.3,
+              "natural bell at 15 kHz: %.1f dB at 20 kHz (analog %.1f, plain %.1f), centre %.1f, 1 kHz %.2f", nat, an, dig, natc, natl);
+        ONE(4, EQ_HIGHSHELF, 8000, 6, 0.7071f, 12); p.eq_natural = 1;
+        double nh = chain_gain_db(&p, 22000, 0.1), nl = chain_gain_db(&p, 300, 0.1);
+        CHECK(fabs(nh - 6) < 0.8 && fabs(nl) < 0.3, "natural high shelf: %.1f dB near Nyquist, %.2f dB low", nh, nl);
+        ONE(4, EQ_LOWSHELF, 200, -9, 0.7071f, 12); p.eq_natural = 1;
+        double ll = chain_gain_db(&p, 30, 0.1), lh = chain_gain_db(&p, 5000, 0.1);
+        CHECK(fabs(ll + 9) < 0.5 && fabs(lh) < 0.3, "natural low shelf: %.1f dB low, %.2f dB high", ll, lh);
+    }
     printf(fails ? "\n%d fx check(s) FAILED\n" : "\nall fx checks passed\n", fails);
     return fails ? 1 : 0;
 }

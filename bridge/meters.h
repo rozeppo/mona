@@ -6,9 +6,11 @@
 #include <stdatomic.h>
 #include <stdbool.h>
 #include <stdint.h>
+#include <string.h>
 
 #define MM_MAGIC   0x414e4f4du      // "MONA"
-#define MM_VERSION 5
+#define MM_VERSION 6
+#define MM_BANDS   24               // = CHAIN_BANDS
 #define MM_RING    8192             // processed voice, for the spectrum
 #define MM_ENTRIES 28               // 12 app mixes + 16 routes
 
@@ -16,13 +18,24 @@ typedef struct {
     char bundle[128];
     float pk;                       // processed, linear, decaying peak
     float comp_gr, tube_gr;         // dB
-    float eq_dyn[6];                // dynamic EQ gain change per band, dB
+    float eq_dyn[MM_BANDS];         // dynamic EQ gain change per band, dB
     uint64_t t;                     // last write, ns (CLOCK_UPTIME_RAW)
 } mm_entry;
 
 // Plugin parameter changes from the UI's editor instance to the bridge's playing instance.
 #define MM_CMDS 512
 typedef struct { uint32_t id, param, scope, element; float value; uint32_t pad; } mm_cmd;
+
+// A spectrum tap: the UI names an app (bundle), the bridge copies that app's sound before and after its
+// chain (mono) here. Slot 0 feeds an app page's own analyser, slot 1 the external spectrum.
+#define MM_TAPS 2
+typedef struct {
+    char bundle[128];               // written by the UI; "" = off
+    float rate;
+    _Atomic uint32_t w;
+    uint64_t t;                     // last write, ns
+    float ring[MM_RING], pre[MM_RING];
+} mm_tap;
 
 typedef struct {
     uint32_t magic, version, size, pad;
@@ -33,7 +46,7 @@ typedef struct {
     float comp_in;                  // compressor detector, dBFS
     float comp_gr, tube_gr, ds_gr;  // dB
     float gate;                     // gate gain 0..1
-    float eq_dyn[6];                // voice dynamic EQ gain change per band, dB
+    float eq_dyn[MM_BANDS];         // voice dynamic EQ gain change per band, dB
     _Atomic uint32_t ring_w;
     float ring[MM_RING];            // after the chain
     float ring_pre[MM_RING];        // before it (same write index), for the analyser's "pre" view
@@ -41,6 +54,7 @@ typedef struct {
     _Atomic uint32_t cmd_w;         // written by the UI
     mm_cmd cmd[MM_CMDS];
     _Atomic uint64_t ui_live;       // written by the open settings window every frame, ns: keeps the mic running
+    mm_tap tap[MM_TAPS];
 } mona_meters;
 
 // Writer (bridge): creates the file. Reader (UI): read-only map, NULL until the bridge made it.
@@ -53,6 +67,20 @@ void mm_ui_alive(void);             // UI: "a window is showing live levels" (th
 static inline bool mm_ui_wants(const mona_meters *mm) { return mm && mm->ui_live && mm_now() - mm->ui_live < 3000000000ull; }
 
 extern mona_meters *gMM;            // the bridge's mapping (NULL in the UI)
+
+// Bridge: copy one block of an app into the taps that ask for it. post = false writes the "before" ring
+// at the current index; post = true writes the "after" ring and moves the index on (call pre first).
+static inline void mm_tap_feed(mona_meters *mm, const char *bundle, const float *l, const float *r, uint32_t n, uint32_t stride, float rate, bool post) {
+    if (!mm || !n) return;
+    for (int k = 0; k < MM_TAPS; k++) {
+        mm_tap *t = &mm->tap[k];
+        if (!t->bundle[0] || strncmp(t->bundle, bundle, sizeof t->bundle)) continue;
+        uint32_t w = atomic_load_explicit(&t->w, memory_order_relaxed);
+        float *dst = post ? t->ring : t->pre;
+        for (uint32_t i = 0; i < n; i++) dst[(w + i) % MM_RING] = r ? 0.5f * (l[i * stride] + r[i * stride]) : l[i * stride];
+        if (post) { t->rate = rate; t->t = mm_now(); atomic_store_explicit(&t->w, w + n, memory_order_release); }
+    }
+}
 
 // Smoothing for one block of n frames: decaying peak and a 300 ms mean square.
 static inline void mm_peak(float *slot, float blockPeak, uint32_t n, float rate) {

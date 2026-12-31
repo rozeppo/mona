@@ -143,9 +143,14 @@ static NSString *Format(Unit u, float v) {
     }
     return @"";
 }
+static double NoteHz(NSString *t, BOOL *ok);
 static float Parse(Unit u, NSString *t) {
     NSString *c = [[t stringByReplacingOccurrencesOfString:@"," withString:@"."] stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceCharacterSet];
     c = [c stringByReplacingOccurrencesOfString:@"−" withString:@"-"];
+    if (u == U_HZ) { BOOL ok; double n = NoteHz(c, &ok); if (ok) return (float)n; }          // "A4", "C#2+13"
+    if (u == U_DB && ([c hasSuffix:@"x"] || [c hasSuffix:@"х"])) {                           // "2x": twice as loud = +6 dB
+        float m = (float)[[c substringToIndex:c.length - 1] doubleValue]; if (m > 0) return 20 * log10f(m);
+    }
     float v = 0; NSScanner *sc = [NSScanner scannerWithString:c]; [sc scanFloat:&v];
     NSString *l = c.lowercaseString;
     BOOL kilo = [l containsString:@"к"] || [l containsString:@"k"];
@@ -949,231 +954,1161 @@ static double GRPos(double gr) {      // labels 20 15 12 9 6 3 0 evenly spaced
 - (void)drawContent:(NSRect)r { (void)r; }
 @end
 
-static double BQMag(const fx_biquad *f, double w) {
-    double c1 = cos(w), s1 = sin(w), c2 = cos(2 * w), s2 = sin(2 * w);
-    double nr = f->b0 + f->b1 * c1 + f->b2 * c2, ni = -(f->b1 * s1 + f->b2 * s2);
-    double dr = 1 + f->a1 * c1 + f->a2 * c2, di = -(f->a1 * s1 + f->a2 * s2);
-    return sqrt((nr * nr + ni * ni) / (dr * dr + di * di));
-}
 
-// ---- EQ display: 6 bands (own type, colour, dynamics) + high-pass and low-pass at the ends
-// Index: 0..5 bands, 6 high-pass, 7 low-pass.
+// ---- EQ display, laid out like FabFilter Pro-Q 3: 24 bands of nine shapes on a zoomable 5 Hz – 30 kHz
+// scale, plus the old high-pass and low-pass (kept for older settings and the presets).
+// Index: 0..23 bands, EQ_HP high-pass, EQ_LP low-pass.
+#define EQ_HP CHAIN_BANDS
+#define EQ_LP (CHAIN_BANDS + 1)
+#define EQ_NODES (CHAIN_BANDS + 2)
+#define EQ_F0 5.0
+#define EQ_F1 30000.0
 static NSColor *BandColor(int i) {
-    static const uint32_t c[] = {0xe38b5b, 0xc9c35c, 0x5fbcaa, 0x6aa2e3, 0xa088e3, 0xe0708f, 0xdcd8cc, 0xdcd8cc};
-    return RGB(c[i < 0 || i > 7 ? 7 : i], 1);
-}
-static NSString *BandName(int i) {
-    if (i == 6) return @"HIGH-PASS";
-    if (i == 7) return @"LOW-PASS";
-    return [NSString stringWithFormat:@"BAND %d", i + 1];
+    if (i < 0 || i >= CHAIN_BANDS) return RGB(0xdcd8cc, 1);
+    static const uint32_t c[] = {0xe38b5b, 0xc9c35c, 0x5fbcaa, 0x6aa2e3, 0xa088e3, 0xe0708f};
+    if (i < 6) return RGB(c[i], 1);
+    NSColor *h = [NSColor colorWithCalibratedHue:fmod(0.03 + i * 0.381966, 1.0) saturation:0.5 brightness:0.9 alpha:1];
+    return [h colorUsingColorSpace:NSColorSpace.sRGBColorSpace];
 }
 static NSString *BandKey(int i, NSString *field) {
-    if (i == 6) return [@"hpf." stringByAppendingString:field];
-    if (i == 7) return [@"lpf." stringByAppendingString:field];
+    if (i == EQ_HP) return [@"hpf." stringByAppendingString:field];
+    if (i == EQ_LP) return [@"lpf." stringByAppendingString:field];
     return [NSString stringWithFormat:@"eq%d.%@", i + 1, field];
 }
-static float BandOn(const chain_params *p, int i) { return i == 6 ? p->hpf_on : i == 7 ? p->lpf_on : p->eq_on[i]; }
+static float BandOn(const chain_params *p, int i) { return i == EQ_HP ? p->hpf_on : i == EQ_LP ? p->lpf_on : p->eq_on[i]; }   // in use (on the display)
+static BOOL BandAct(const chain_params *p, int i) { return BandOn(p, i) > 0.5f && (i >= CHAIN_BANDS || p->eq_act[i] > 0.5f); }   // in use and not bypassed
+static NSString *ActKey(int i) { return BandKey(i, i < CHAIN_BANDS ? @"act" : @"on"); }
+static int BandShape(const chain_params *p, int i) { return i == EQ_HP ? EQ_LOWCUT : i == EQ_LP ? EQ_HIGHCUT : (int)(p->eq_type[i] + 0.5f); }
+static float BandHz(const chain_params *p, int i) { return i == EQ_HP ? p->hpf_hz : i == EQ_LP ? p->lpf_hz : p->eq_hz[i]; }
+static float BandSlope(const chain_params *p, int i) { return i == EQ_HP ? p->hpf_slope : i == EQ_LP ? p->lpf_slope : p->eq_slope[i]; }
+static BOOL BandDyn(const chain_params *p, int i) { return i < CHAIN_BANDS && p->eq_range[i] != 0 && chain_can_dyn(BandShape(p, i)); }
+static NSString *ShapeName(int t) {
+    NSArray *n = @[SS(@"Колокол", @"Bell"), SS(@"Полка снизу", @"Low shelf"), SS(@"Полка сверху", @"High shelf"), SS(@"Срез снизу", @"Low cut"),
+                   SS(@"Срез сверху", @"High cut"), SS(@"Режекция", @"Notch"), SS(@"Полоса", @"Band pass"), SS(@"Наклон-полка", @"Tilt shelf"), SS(@"Ровный наклон", @"Flat tilt")];
+    return t >= 0 && t < (int)n.count ? n[t] : @"";
+}
+// Order of the shapes as Pro-Q lists them (and cycles them with ⌘⌥-click).
+static const int kShapeOrder[EQ_TYPES] = {EQ_BELL, EQ_LOWSHELF, EQ_LOWCUT, EQ_HIGHSHELF, EQ_HIGHCUT, EQ_NOTCH, EQ_BANDPASS, EQ_TILT, EQ_FLATTILT};
+static const float kSlopes[] = {6, 12, 18, 24, 30, 36, 48, 72, 96, EQ_BRICKWALL};
+#define N_SLOPES (int)(sizeof kSlopes / sizeof *kSlopes)
+static NSString *SlopeName(float s) { return s >= EQ_BRICKWALL ? SS(@"Стена", @"Brickwall") : [NSString stringWithFormat:@"%g dB/oct", s]; }
 
-@interface MKEQ : MKScreen
-@property (nonatomic) int sel;
-@property float *spec, *hold; @property int specN; @property BOOL showSpec, showHold;
+// Musical notes: "A4" = 440 Hz, cents after the note ("C#2+13").
+static NSString *NoteName(double hz) {
+    static NSString *names[] = {@"C", @"C#", @"D", @"D#", @"E", @"F", @"F#", @"G", @"G#", @"A", @"A#", @"B"};
+    double n = 69 + 12 * log2(hz / 440); long k = lround(n); int ct = (int)lround((n - k) * 100);
+    NSString *s = [NSString stringWithFormat:@"%@%ld", names[((k % 12) + 12) % 12], (long)floor(k / 12.0) - 1];
+    return ct ? [s stringByAppendingFormat:@"%+d", ct] : s;
+}
+static double NoteHz(NSString *t, BOOL *ok) {
+    *ok = NO;
+    NSString *s = [t stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceCharacterSet];
+    if (s.length < 2) return 0;
+    unichar c = [s.uppercaseString characterAtIndex:0];
+    static const int base[] = {9, 11, 0, 2, 4, 5, 7};                   // A B C D E F G
+    if (c < 'A' || c > 'G') return 0;
+    int semi = base[c - 'A'], i = 1;
+    if (i < (int)s.length && [s characterAtIndex:i] == '#') { semi++; i++; }
+    else if (i < (int)s.length && [s characterAtIndex:i] == 'b') { semi--; i++; }
+    NSScanner *sc = [NSScanner scannerWithString:[s substringFromIndex:i]];
+    int oct; if (![sc scanInt:&oct]) return 0;
+    int cents = 0; [sc scanInt:&cents];
+    if (!sc.isAtEnd) return 0;
+    *ok = YES;
+    return 440 * pow(2, ((oct + 1) * 12 + semi - 69 + cents / 100.0) / 12);
+}
+static double QuantNote(double hz) { return 440 * pow(2, round(12 * log2(hz / 440)) / 12); }
+
+// Little pictures of the shapes (band card, value display, menus).
+static void ShapeIcon(int t, NSRect r, NSColor *c) {
+    NSBezierPath *p = [NSBezierPath bezierPath];
+    CGFloat x0 = NSMinX(r) + 2, x1 = NSMaxX(r) - 2, lo = NSMinY(r) + 2, hi = NSMaxY(r) - 2, m = NSMidX(r), y = NSMidY(r);
+    switch (t) {
+    case EQ_LOWSHELF: [p moveToPoint:NSMakePoint(x0, hi)]; [p curveToPoint:NSMakePoint(x1, y) controlPoint1:NSMakePoint(m, hi) controlPoint2:NSMakePoint(m - 2, y)]; break;
+    case EQ_HIGHSHELF: [p moveToPoint:NSMakePoint(x0, y)]; [p curveToPoint:NSMakePoint(x1, hi) controlPoint1:NSMakePoint(m + 2, y) controlPoint2:NSMakePoint(m, hi)]; break;
+    case EQ_LOWCUT: [p moveToPoint:NSMakePoint(x0 + 2, lo)]; [p curveToPoint:NSMakePoint(x1, y + 2) controlPoint1:NSMakePoint(m - 2, y + 3) controlPoint2:NSMakePoint(m, y + 2)]; break;
+    case EQ_HIGHCUT: [p moveToPoint:NSMakePoint(x0, y + 2)]; [p curveToPoint:NSMakePoint(x1 - 2, lo) controlPoint1:NSMakePoint(m, y + 2) controlPoint2:NSMakePoint(m + 2, y + 3)]; break;
+    case EQ_NOTCH: [p moveToPoint:NSMakePoint(x0, hi - 2)]; [p lineToPoint:NSMakePoint(m - 3, hi - 2)]; [p curveToPoint:NSMakePoint(m, lo) controlPoint1:NSMakePoint(m - 1, hi - 2) controlPoint2:NSMakePoint(m - 0.5, lo)];
+                   [p curveToPoint:NSMakePoint(m + 3, hi - 2) controlPoint1:NSMakePoint(m + 0.5, lo) controlPoint2:NSMakePoint(m + 1, hi - 2)]; [p lineToPoint:NSMakePoint(x1, hi - 2)]; break;
+    case EQ_BANDPASS: [p moveToPoint:NSMakePoint(x0, lo)]; [p curveToPoint:NSMakePoint(m, hi) controlPoint1:NSMakePoint(m - 2, lo) controlPoint2:NSMakePoint(m - 3, hi)];
+                      [p curveToPoint:NSMakePoint(x1, lo) controlPoint1:NSMakePoint(m + 3, hi) controlPoint2:NSMakePoint(m + 2, lo)]; break;
+    case EQ_TILT: [p moveToPoint:NSMakePoint(x0, lo + 1)]; [p curveToPoint:NSMakePoint(x1, hi - 1) controlPoint1:NSMakePoint(m + 1, lo + 1) controlPoint2:NSMakePoint(m - 1, hi - 1)]; break;
+    case EQ_FLATTILT: [p moveToPoint:NSMakePoint(x0, lo + 1)]; [p lineToPoint:NSMakePoint(x1, hi - 1)]; break;
+    default: [p moveToPoint:NSMakePoint(x0, lo + 1)]; [p curveToPoint:NSMakePoint(m, hi) controlPoint1:NSMakePoint(m - 3, lo + 1) controlPoint2:NSMakePoint(m - 3, hi)];
+             [p curveToPoint:NSMakePoint(x1, lo + 1) controlPoint1:NSMakePoint(m + 3, hi) controlPoint2:NSMakePoint(m + 3, lo + 1)];
+    }
+    [c setStroke]; p.lineWidth = 1.5; p.lineCapStyle = NSLineCapStyleRound; p.lineJoinStyle = NSLineJoinStyleRound; [p stroke];
+}
+static NSImage *ShapeImage(int t) {
+    return [NSImage imageWithSize:NSMakeSize(20, 12) flipped:NO drawingHandler:^BOOL(NSRect r) { ShapeIcon(t, r, NSColor.labelColor); return YES; }];
+}
+// Response of a designed band at one frequency, with cos/sin of w and 2w worked out once.
+static double BandMagCS(const chain_bandf *f, double c1, double s1, double c2, double s2) {
+    double r = 1, i = 0;
+    for (int k = 0; k < f->n; k++) {
+        const fx_biquad *b = &f->s[k];
+        double nr = b->b0 + b->b1 * c1 + b->b2 * c2, ni = -(b->b1 * s1 + b->b2 * s2);
+        double dr = 1 + b->a1 * c1 + b->a2 * c2, di = -(b->a1 * s1 + b->a2 * s2), d = dr * dr + di * di;
+        double hr = (nr * dr + ni * di) / d, hi = (ni * dr - nr * di) / d, t = r * hr - i * hi;
+        i = r * hi + i * hr; r = t;
+    }
+    if (f->par) { r = 1 + (f->A - 1) * r; i = (f->A - 1) * i; }
+    return sqrt(r * r + i * i) * fabs(f->g);
+}
+
+@interface MKEQ : MKScreen <NSTextFieldDelegate>
+@property (nonatomic) int sel;                                   // the band the card shows; -1: none, the card is away
+@property (readonly) NSMutableIndexSet *picked;                  // every selected band (sel among them)
+@property float *spec, *pre, *hold, *ext; @property int specN;   // analyser: post, pre, peak hold, external (dB, 20 Hz – 20 kHz log bins)
+@property BOOL showSpec, showPre, showHold, showExt, collide, grabOn, piano, stereo, freeze;
+@property float anaRange;            // analyser range: 60 / 90 / 120 dB
+@property (copy) NSString *extName;
 @property float *dyn;                // live dynamic gain change per band (dB), from the meters
+@property (nonatomic) float range;   // chosen display range, dB each way (3 / 6 / 12 / 30)
+@property (readonly) BOOL grabbing;  // Spectrum Grab is on: the analyser stands still
 @property (copy) void (^selChanged)(int i);
+@property (copy) void (^moved)(void);                            // a node moved: the band panel follows
+@property (copy) void (^rangeChanged)(float r);
+@property (copy) void (^group)(void (^)(void));                  // several keys as one undo step
+@property (copy) void (^solo)(int band, BOOL on);
+@property (copy) void (^anaMenu)(NSMenu *m);                     // the window adds the analyser items to the background menu
+@property (copy) void (^pianoChanged)(BOOL on);
+@property float *match; @property (copy) NSString *matchInfo;     // EQ Match: the difference to make up (dB, analyser bins)
+
+- (NSRect)plot;
+- (NSPoint)node:(int)i p:(chain_params *)p;
+- (float)shownRange:(chain_params *)p;
+- (double)hzOf:(CGFloat)x;
+- (CGFloat)xOf:(double)hz;
+- (CGFloat)yOf:(double)db;
+- (void)resetZoom;
+- (void)zoomTo:(double)f0 :(double)f1;
+- (double)zoomLo; - (double)zoomHi;
+- (int)createAt:(NSPoint)pt dynamic:(BOOL)dyn;                   // a new band where a double-click at pt would make it
+- (int)shapeAt:(NSPoint)pt;
+- (void)deleteBands:(NSIndexSet *)s;
+- (BOOL)enter:(NSString *)t field:(int)f band:(int)b;            // text entry: 0 frequency, 1 gain, 2 Q
+- (int)neighbour:(int)i dir:(int)d;                              // the next band on the display, left or right
+- (void)selectSet:(NSIndexSet *)s;
+- (NSArray<NSNumber *> *)peaks;                                  // Spectrum Grab: bins of the main peaks
+- (int)grabPeak:(int)bin;                                        // a bell on that peak
+- (void)setGrab:(BOOL)on;
+- (void)openEntry:(int)b field:(int)f;
+@property (readonly) NSTextField *entry;
+- (NSRect)boxButton:(int)k;                                      // tests: bypass, shape, solo, delete, menu of the value display
 @end
-@implementation MKEQ { int _drag, _hover; NSTrackingArea *_ta; }
-- (instancetype)initWithFrame:(NSRect)f { if ((self = [super initWithFrame:f])) { _sel = 1; _drag = -1; _hover = -1; } return self; }
-- (void)setSel:(int)s { _sel = s; [self setNeedsDisplay:YES]; }
+
+@implementation MKEQ {
+    int _clickBand, _clickMods, _drag, _hover, _boxBand, _mode, _axis, _rangeBand, _soloBand, _pianoBand, _entryBand, _entryField;
+    NSTrackingArea *_ta; NSPoint _mouse, _down, _virt, _last, _press; BOOL _inside, _dragMoved, _permGrab, _newBand, _grabHover, _dynNew;
+    NSRect _rangeHit, _boxRect, _btn[5], _field[3], _rubber;
+    double _f0, _f1, _zoomHz, _z0, _z1; float _rCache;
+    float _hz0[EQ_NODES], _db0[EQ_NODES], _q0[EQ_NODES], _rg0[EQ_NODES];
+    NSTextField *_entry;
+}
+- (instancetype)initWithFrame:(NSRect)f {
+    if ((self = [super initWithFrame:f])) {
+        _sel = -1; _drag = -1; _hover = -1; _boxBand = -1; _range = 12; _f0 = EQ_F0; _f1 = EQ_F1; _picked = [NSMutableIndexSet indexSet];
+        _anaRange = 90; _grabOn = YES; _rangeBand = -1; _clickBand = -1; _soloBand = -1; _pianoBand = -1; _entryBand = -1;
+    }
+    return self;
+}
+- (BOOL)acceptsFirstResponder { return YES; }
+- (NSTextField *)entry { return _entry; }
+- (NSRect)boxButton:(int)k { return k >= 0 && k < 5 ? _btn[k] : NSZeroRect; }
+- (chain_params *)P { return self.params ? self.params() : NULL; }
+- (void)setSel:(int)s {
+    _sel = s;
+    if (s < 0) [_picked removeAllIndexes];
+    else if (![_picked containsIndex:(NSUInteger)s]) { [_picked removeAllIndexes]; [_picked addIndex:(NSUInteger)s]; }
+    [self setNeedsDisplay:YES];
+}
+- (void)setRange:(float)r { _range = r; [self setNeedsDisplay:YES]; }
 - (void)updateTrackingAreas {
     [super updateTrackingAreas];
     if (_ta) [self removeTrackingArea:_ta];
     _ta = [[NSTrackingArea alloc] initWithRect:self.bounds options:NSTrackingMouseMoved | NSTrackingMouseEnteredAndExited | NSTrackingActiveInKeyWindow owner:self userInfo:nil];
     [self addTrackingArea:_ta];
 }
-- (NSRect)plot { NSRect b = self.bounds; return NSMakeRect(34, 22, b.size.width - 46, b.size.height - 48); }
-- (CGFloat)xOf:(double)hz { NSRect p = self.plot; return p.origin.x + log(hz / 16) / log(21000 / 16.0) * p.size.width; }
-- (double)hzOf:(CGFloat)x { NSRect p = self.plot; return 16 * pow(21000 / 16.0, (x - p.origin.x) / p.size.width); }
-- (CGFloat)yOf:(double)db { NSRect p = self.plot; return NSMidY(p) + db / 19.5 * p.size.height / 2; }
-- (double)dbOf:(CGFloat)y { NSRect p = self.plot; return (y - NSMidY(p)) / (p.size.height / 2) * 19.5; }
-- (float)liveDb:(int)i p:(chain_params *)p { return p->eq_db[i] + (self.dyn && p->eq_range[i] != 0 ? self.dyn[i] : 0); }
+- (CGFloat)stripH { return self.piano ? 30 : 20; }
+- (NSRect)plot { NSRect b = self.bounds; CGFloat s = [self stripH]; return NSMakeRect(10, s, b.size.width - 76, b.size.height - s - 10); }
+- (double)zoomLo { return _f0; }
+- (double)zoomHi { return _f1; }
+- (CGFloat)xOf:(double)hz { NSRect p = self.plot; return p.origin.x + log(hz / _f0) / log(_f1 / _f0) * p.size.width; }
+- (double)hzOf:(CGFloat)x { NSRect p = self.plot; return _f0 * pow(_f1 / _f0, (x - p.origin.x) / p.size.width); }
+- (void)zoomTo:(double)a :(double)b {
+    double span = fmin(fmax(log(b / a), log(2)), log(EQ_F1 / EQ_F0));
+    double c = sqrt(a * b); a = c / exp(span / 2); b = c * exp(span / 2);
+    if (a < EQ_F0) { b *= EQ_F0 / a; a = EQ_F0; }
+    if (b > EQ_F1) { a *= EQ_F1 / b; b = EQ_F1; }
+    _f0 = fmax(a, EQ_F0); _f1 = fmin(b, EQ_F1);
+    if (self.moved) self.moved();
+    [self setNeedsDisplay:YES];
+}
+- (void)resetZoom { [self zoomTo:EQ_F0 :EQ_F1]; }
+static const float kRanges[] = {3, 6, 12, 30};
+// The range shown: the chosen one, opened up to the next step when a band (or its dynamic reach) goes past it.
+- (float)shownRange:(chain_params *)p {
+    float need = 0;
+    if (p) {
+        float sc = p->eq_scale / 100;
+        for (int b = 0; b < CHAIN_BANDS; b++) if (p->eq_on[b] > 0.5f && chain_has_gain(BandShape(p, b)))
+            need = fmaxf(need, fmaxf(fabsf(p->eq_db[b]), BandDyn(p, b) ? fabsf(p->eq_db[b] + p->eq_range[b]) : 0) * sc);
+        chain_bandf f[CHAIN_BANDS]; int n = 0;                           // bands add up where they overlap: the summed curve counts
+        for (int b = 0; b < CHAIN_BANDS; b++) if (p->eq_on[b] > 0.5f && chain_has_gain(BandShape(p, b))) [self design:p node:b live:NO into:&f[n++]];
+        for (int i = 0; n && i <= 80; i++) {
+            double w = 2 * M_PI * 20 * pow(1000, i / 80.0) / 48000, t = 0, c1 = cos(w), s1 = sin(w), c2 = cos(2 * w), s2 = sin(2 * w);
+            for (int k = 0; k < n; k++) t += 20 * log10(BandMagCS(&f[k], c1, s1, c2, s2) + 1e-12);
+            need = fmaxf(need, (float)fabs(t));
+        }
+    }
+    float r = self.range > 0 ? self.range : 12;
+    for (int i = 0; i < 4 && need > r * 0.97f; i++) if (kRanges[i] > r) r = kRanges[i];
+    return r;
+}
+- (float)curRange { return _rCache > 0 ? _rCache : [self shownRange:[self P]]; }   // worked out once per frame while drawing
+- (CGFloat)yOf:(double)db { NSRect a = self.plot; return NSMidY(a) + db / ([self curRange] * 1.08) * a.size.height / 2; }
+- (double)dbOf:(CGFloat)y { NSRect a = self.plot; return (y - NSMidY(a)) / (a.size.height / 2) * [self curRange] * 1.08; }
+- (CGFloat)specY:(float)db { NSRect pl = self.plot; float v = fminf(fmaxf((db + self.anaRange) / self.anaRange, 0), 1); return pl.origin.y + v * pl.size.height * 0.94; }
+- (double)specHz:(int)i { return 20 * pow(1000, (i + 0.5) / (double)self.specN); }
+- (float)liveDb:(int)i p:(chain_params *)p { return p->eq_db[i] + (self.dyn && BandDyn(p, i) && p->eq_dynoff[i] < 0.5f ? self.dyn[i] : 0); }
+- (void)design:(chain_params *)p node:(int)i live:(BOOL)live into:(chain_bandf *)f {
+    double rate = 48000;
+    if (i == EQ_HP) { chain_cut(f, rate, p->hpf_hz, p->hpf_slope, 1, true); return; }
+    if (i == EQ_LP) { chain_cut(f, rate, p->lpf_hz, p->lpf_slope, 1, false); return; }
+    int ty = BandShape(p, i);
+    float db = chain_has_gain(ty) ? (live ? [self liveDb:i p:p] : p->eq_db[i]) * p->eq_scale / 100 : 0;
+    BOOL nat = p->eq_natural > 0.5f;
+    chain_band_design(f, rate, ty, nat ? p->eq_hz[i] : fmin(p->eq_hz[i], 0.45 * rate), p->eq_q[i], fmaxf(fminf(db, 30), -30), p->eq_slope[i], p->eq_gq[i] > 0.5f, nat);
+}
 - (NSPoint)node:(int)i p:(chain_params *)p {
-    if (i == 6) return NSMakePoint([self xOf:p->hpf_hz], [self yOf:0]);
-    if (i == 7) return NSMakePoint([self xOf:p->lpf_hz], [self yOf:0]);
-    return NSMakePoint([self xOf:p->eq_hz[i]], [self yOf:p->eq_db[i]]);
+    if (i >= CHAIN_BANDS || !chain_has_gain(BandShape(p, i))) return NSMakePoint([self xOf:BandHz(p, i)], [self yOf:0]);
+    return NSMakePoint([self xOf:p->eq_hz[i]], [self yOf:p->eq_db[i] * p->eq_scale / 100]);
 }
 #define EQ_PTS 240
-// Response of every stage at EQ_PTS+1 points: per band (dB), the whole static curve and the live one.
+// Response of every node at EQ_PTS+1 points across the plot: per node (dB), the static total and the live one.
 - (void)curves:(chain_params *)p band:(double (*)[EQ_PTS + 1])band total:(double *)tot live:(double *)live {
-    double rate = 48000;
-    fx_biquad hp[4], lp[4], bq[CHAIN_BANDS], bl[CHAIN_BANDS];
-    int nh = chain_sections(p->hpf_slope), nl = chain_sections(p->lpf_slope);
-    for (int k = 0; k < nh; k++) fx_highpass(&hp[k], rate, p->hpf_hz, chain_bw_q(nh, k));
-    for (int k = 0; k < nl; k++) chain_lowpass(&lp[k], rate, fmin(p->lpf_hz, 0.45 * rate), chain_bw_q(nl, k));
-    for (int b = 0; b < CHAIN_BANDS; b++) {
-        int ty = (int)(p->eq_type[b] + 0.5f); double hz = fmin(p->eq_hz[b], 0.45 * rate);
-        chain_band(&bq[b], rate, ty, hz, p->eq_q[b], p->eq_db[b]);
-        chain_band(&bl[b], rate, ty, hz, p->eq_q[b], [self liveDb:b p:p]);
+    static chain_bandf st[EQ_NODES], lv[EQ_NODES];
+    BOOL on[EQ_NODES], dy[EQ_NODES];
+    for (int b = 0; b < EQ_NODES; b++) {
+        on[b] = BandOn(p, b) > 0.5f || b == self.sel || b == _hover || b == _drag;
+        dy[b] = b < CHAIN_BANDS && BandDyn(p, b) && self.dyn && p->eq_dynoff[b] < 0.5f;
+        if (on[b]) [self design:p node:b live:NO into:&st[b]];
+        if (dy[b] && BandAct(p, b)) [self design:p node:b live:YES into:&lv[b]];
     }
     NSRect pl = self.plot;
     for (int i = 0; i <= EQ_PTS; i++) {
-        double w = 2 * M_PI * [self hzOf:pl.origin.x + pl.size.width * i / EQ_PTS] / rate, t = 0, l = 0;
-        if (p->hpf_on > 0.5f) for (int k = 0; k < nh; k++) t += 20 * log10(BQMag(&hp[k], w) + 1e-12);
-        if (p->lpf_on > 0.5f) for (int k = 0; k < nl; k++) t += 20 * log10(BQMag(&lp[k], w) + 1e-12);
-        l = t;
-        for (int b = 0; b < CHAIN_BANDS; b++) {
-            band[b][i] = 20 * log10(BQMag(&bq[b], w) + 1e-12);
-            if (p->eq_on[b] > 0.5f) { t += band[b][i]; l += 20 * log10(BQMag(&bl[b], w) + 1e-12); }
+        double w = 2 * M_PI * fmin([self hzOf:pl.origin.x + pl.size.width * i / EQ_PTS], 23900) / 48000, t = 0, l = 0;
+        double c1 = cos(w), s1 = sin(w), c2 = cos(2 * w), s2 = sin(2 * w);
+        for (int b = 0; b < EQ_NODES; b++) {
+            if (!on[b]) { band[b][i] = 0; continue; }
+            band[b][i] = 20 * log10(BandMagCS(&st[b], c1, s1, c2, s2) + 1e-12);
+            if (BandAct(p, b)) { t += band[b][i]; l += dy[b] ? 20 * log10(BandMagCS(&lv[b], c1, s1, c2, s2) + 1e-12) : band[b][i]; }
         }
         tot[i] = t; live[i] = l;
     }
 }
+static int FreeBand(const chain_params *p) { for (int b = 0; b < CHAIN_BANDS; b++) if (p->eq_on[b] < 0.5f) return b; return -1; }
+// Peaks of the spectrum worth grabbing: local maxima standing out of their surroundings, loudest first.
+- (NSArray<NSNumber *> *)peaks {
+    const float *s = self.showSpec && self.spec ? self.spec : self.pre;
+    if (!s || self.specN < 20) return @[];
+    NSMutableArray *pk = [NSMutableArray array];
+    int n = self.specN;
+    for (int i = 4; i < n - 4; i++) {
+        BOOL top = YES; for (int k = 1; k <= 3 && top; k++) top = s[i] >= s[i - k] && s[i] >= s[i + k];
+        if (!top || s[i] < -self.anaRange + 12) continue;
+        float m = 0; int c = 0; for (int k = -10; k <= 10; k++) if (i + k >= 0 && i + k < n && abs(k) > 3) { m += s[i + k]; c++; }
+        if (s[i] - m / c > 3) [pk addObject:@(i)];
+    }
+    [pk sortUsingComparator:^NSComparisonResult(NSNumber *a, NSNumber *b) { return s[a.intValue] > s[b.intValue] ? NSOrderedAscending : NSOrderedDescending; }];
+    NSMutableArray *out = [NSMutableArray array];
+    for (NSNumber *a in pk) {                                            // keep them apart: one label per third of an octave
+        BOOL near = NO; for (NSNumber *b in out) if (fabs(log2([self specHz:a.intValue] / [self specHz:b.intValue])) < 0.33) near = YES;
+        if (!near) [out addObject:a];
+        if (out.count == 6) break;
+    }
+    return out;
+}
 - (void)drawContent:(NSRect)r {
     (void)r;
-    chain_params *p = self.params ? self.params() : NULL; if (!p) return;
+    chain_params *p = [self P]; if (!p) return;
     NSRect pl = self.plot;
     CGContextRef g = NSGraphicsContext.currentContext.CGContext;
+    _rCache = 0;
+    float R = [self shownRange:p], lim = R * 1.08f;
+    _rCache = R;
     NSFont *gf = FM(9, NSFontWeightMedium);
-    double fl[] = {20, 50, 100, 200, 500, 1000, 2000, 5000, 10000, 20000};
-    for (size_t i = 0; i < 10; i++) {
-        CGFloat x = [self xOf:fl[i]];
-        [RGB(0xffffff, 0.045) setFill]; FillOver(NSMakeRect(x, pl.origin.y, 1, pl.size.height));
-        NSString *t = fl[i] >= 1000 ? [NSString stringWithFormat:@"%gk", fl[i] / 1000] : [NSString stringWithFormat:@"%g", fl[i]];
-        Text(t, NSMakePoint(x, pl.origin.y - 15), gf, kFaint, 1, 0);
+    BOOL grab = self.grabbing;
+    // frequency grid: 1-2-5 steps (all of 1..9 when zoomed in), labels where they fit
+    CGFloat lastLbl = -1e9;
+    for (double dec = 1; dec <= 10000; dec *= 10) for (int m = 1; m <= 9; m++) {
+        double f = dec * m; if (f < _f0 || f > _f1) continue;
+        CGFloat x = round([self xOf:f]);
+        BOOL major = m == 1 || m == 2 || m == 5;
+        double perOct = pl.size.width / log2(_f1 / _f0);
+        if (!major && perOct < 90) continue;
+        [RGB(0xffffff, m == 1 ? 0.06 : 0.035) setFill]; FillOver(NSMakeRect(x, pl.origin.y, 1, pl.size.height));
+        if (!self.piano && x - lastLbl > 30 && (major || perOct > 160)) {
+            Text(f >= 1000 ? [NSString stringWithFormat:@"%gk", f / 1000] : [NSString stringWithFormat:@"%g", f], NSMakePoint(x, pl.origin.y - 15), gf, kFaint, 1, 0);
+            lastLbl = x;
+        }
     }
-    for (int db = -18; db <= 18; db += 6) {
-        CGFloat y = [self yOf:db];
-        [RGB(0xffffff, db ? 0.04 : 0.11) setFill]; FillOver(NSMakeRect(pl.origin.x, y, pl.size.width, 1));
-        Text(db ? [NSString stringWithFormat:@"%+d", db] : @"0", NSMakePoint(pl.origin.x - 6, y - 5), gf, kFaint, 2, 0);
+    // gold EQ scale, then the grey analyser scale, both on the right
+    float stp = R <= 3 ? 1 : R <= 6 ? 2 : R <= 12 ? 3 : 6;
+    for (float db = -R + stp; db < R - 0.01f; db += stp) {
+        CGFloat y = round([self yOf:db]);
+        [RGB(0xffffff, fabsf(db) < 0.01f ? 0.11 : 0.04) setFill]; FillOver(NSMakeRect(pl.origin.x, y, pl.size.width, 1));
+        Text(fabsf(db) < 0.01f ? @"0" : [NSString stringWithFormat:@"%+g", db], NSMakePoint(NSMaxX(pl) + 26, y - 5), gf, RGB(0xd9c07a, 0.85), 2, 0);
     }
-    if (self.showSpec && self.spec && self.specN > 1) {                  // analyser
+    BOOL ana = (self.showSpec && self.spec) || (self.showPre && self.pre);
+    if (ana) {
+        int as = self.anaRange > 90 ? 20 : 10;
+        for (int db = -as; db > -self.anaRange; db -= as)
+            Text([NSString stringWithFormat:@"%d", db], NSMakePoint(NSMaxX(pl) + 60, [self specY:db] - 5), FM(8.5, NSFontWeightMedium), RGB(0x8a9196, 0.75), 2, 0);
+    }
+    // range button in the top-right corner
+    NSString *rt = [NSString stringWithFormat:@"%g dB", self.range > 0 ? self.range : 12];
+    NSSize rs = [rt sizeWithAttributes:@{NSFontAttributeName: F(9, NSFontWeightBold)}];
+    _rangeHit = NSMakeRect(NSMaxX(pl) + 30 - rs.width - 14, NSMaxY(pl) - 6, rs.width + 14, 15);
+    NSBezierPath *rb = [NSBezierPath bezierPathWithRoundedRect:_rangeHit xRadius:3 yRadius:3];
+    [RGB(0xffffff, 0.06) setFill]; [rb fill];
+    Text([rt stringByAppendingString:@" ▾"], NSMakePoint(NSMidX(_rangeHit), _rangeHit.origin.y + 2), F(9, NSFontWeightBold), RGB(0xd9c07a, 1), 1, 0);
+    // analyser: pre as a dark area, post as a cool filled spectrum with a light edge, the external one as an orange line
+    CGContextSaveGState(g); CGContextClipToRect(g, pl);
+    NSBezierPath *(^specPath)(const float *, BOOL) = ^NSBezierPath *(const float *v, BOOL closed) {
         NSBezierPath *s = [NSBezierPath bezierPath];
-        [s moveToPoint:NSMakePoint(pl.origin.x, pl.origin.y)];
         for (int i = 0; i < self.specN; i++) {
-            float v = fminf(fmaxf((self.spec[i] + 90) / 90, 0), 1);
-            [s lineToPoint:NSMakePoint(pl.origin.x + pl.size.width * i / (self.specN - 1), pl.origin.y + v * pl.size.height * 0.94)];
+            NSPoint q = NSMakePoint([self xOf:[self specHz:i]], [self specY:v[i]]);
+            if (i == 0) { if (closed) { [s moveToPoint:NSMakePoint(q.x, pl.origin.y)]; [s lineToPoint:q]; } else [s moveToPoint:q]; }
+            else [s lineToPoint:q];
         }
-        [s lineToPoint:NSMakePoint(NSMaxX(pl), pl.origin.y)]; [s closePath];
-        [[[NSGradient alloc] initWithStartingColor:RGB(0x8a9196, 0.55) endingColor:RGB(0x8a9196, 0.06)] drawInBezierPath:s angle:-90];
-        if (self.showHold && self.hold) {
-            NSBezierPath *h = [NSBezierPath bezierPath];
-            for (int i = 0; i < self.specN; i++) {
-                float v = fminf(fmaxf((self.hold[i] + 90) / 90, 0), 1);
-                NSPoint q = NSMakePoint(pl.origin.x + pl.size.width * i / (self.specN - 1), pl.origin.y + v * pl.size.height * 0.94);
-                if (i == 0) [h moveToPoint:q]; else [h lineToPoint:q];
+        if (closed) { [s lineToPoint:NSMakePoint([self xOf:[self specHz:self.specN - 1]], pl.origin.y)]; [s closePath]; }
+        return s;
+    };
+    if (self.specN > 1) {
+        if (self.showPre && self.pre) {
+            NSBezierPath *s = specPath(self.pre, YES);
+            [[[NSGradient alloc] initWithStartingColor:RGB(0x3a4049, self.showSpec ? 0.55 : 0.5) endingColor:RGB(0x1d2126, 0.1)] drawInBezierPath:s angle:-90];
+            if (!self.showSpec) { [RGB(0xaab4c0, 0.45) setStroke]; NSBezierPath *e = specPath(self.pre, NO); e.lineWidth = 1; [e stroke]; }
+        }
+        if (self.showSpec && self.spec) {
+            if (self.showExt && self.ext && self.collide) {                // collisions: both loud in the same place
+                for (int i = 0; i < self.specN; i++) {
+                    float a = self.spec[i], b = self.ext[i], top = -self.anaRange * 0.5f;
+                    if (a < top || b < top || fabsf(a - b) > 8) continue;
+                    CGFloat x0 = [self xOf:20 * pow(1000, i / (double)self.specN)], x1 = [self xOf:20 * pow(1000, (i + 1) / (double)self.specN)];
+                    float k = fminf(1, (fminf(a, b) - top) / (-top * 0.6f));
+                    NSRect cr = NSMakeRect(x0, pl.origin.y, x1 - x0 + 0.5, [self specY:fminf(a, b)] - pl.origin.y);
+                    [[[NSGradient alloc] initWithStartingColor:RGB(0xd8402f, 0.05 + 0.35 * k) endingColor:RGB(0xd8402f, 0.0)] drawInRect:cr angle:-90];
+                }
             }
-            [RGB(0xd8dcdf, 0.45) setStroke]; h.lineWidth = 1; [h stroke];
+            NSBezierPath *s = specPath(self.spec, YES), *e = specPath(self.spec, NO);
+            [[[NSGradient alloc] initWithStartingColor:RGB(grab ? 0x7aa6d6 : 0x5b7fa6, grab ? 0.5 : 0.42) endingColor:RGB(0x2b3d52, 0.05)] drawInBezierPath:s angle:-90];
+            [RGB(grab ? 0xffffff : 0xcfdbe6, grab ? 0.9 : 0.5) setStroke]; e.lineWidth = grab ? 1.4 : 1; [e stroke];
         }
+        if (self.showExt && self.ext) { NSBezierPath *x = specPath(self.ext, NO); [RGB(0xe39a5b, 0.7) setStroke]; x.lineWidth = 1.1; [x stroke]; }
+        if (self.showHold && self.hold && self.showSpec) { NSBezierPath *h = specPath(self.hold, NO); [RGB(0xffffff, 0.35) setStroke]; h.lineWidth = 1; [h stroke]; }
     }
-    static double band[CHAIN_BANDS][EQ_PTS + 1], tot[EQ_PTS + 1], live[EQ_PTS + 1];
+    CGContextRestoreGState(g);
+    if (self.match) {                                                    // EQ Match: the difference to make up, thick and white
+        NSBezierPath *mp = [NSBezierPath bezierPath];
+        for (int i = 0; i < self.specN; i++) { NSPoint q = NSMakePoint([self xOf:[self specHz:i]], [self yOf:fmax(fmin(self.match[i], lim), -lim)]); if (i) [mp lineToPoint:q]; else [mp moveToPoint:q]; }
+        [RGB(0xffffff, 0.8) setStroke]; mp.lineWidth = 3; mp.lineJoinStyle = NSLineJoinStyleRound; [mp stroke];
+    }
+    if (self.matchInfo.length) Text(self.matchInfo, NSMakePoint(pl.origin.x + 6, NSMaxY(pl) - 26), F(8.5, NSFontWeightBold), RGB(0xffffff, 0.8), 0, 0.3);
+    if (self.showExt && self.ext && self.extName.length)
+        Text([NSString stringWithFormat:@"⟷ %@", self.extName], NSMakePoint(pl.origin.x + 6, NSMaxY(pl) - 13), F(8.5, NSFontWeightBold), RGB(0xe39a5b, 0.85), 0, 0.3);
+
+    static double band[EQ_NODES][EQ_PTS + 1], tot[EQ_PTS + 1], live[EQ_PTS + 1];
     [self curves:p band:band total:tot live:live];
     BOOL off = p->on < 0.5f;
     CGFloat y0 = [self yOf:0];
-    for (int b = 0; b < CHAIN_BANDS; b++) {                              // each band's share, in its colour
-        if (p->eq_on[b] < 0.5f) continue;
-        NSBezierPath *f = [NSBezierPath bezierPath];
-        [f moveToPoint:NSMakePoint(pl.origin.x, y0)];
-        for (int i = 0; i <= EQ_PTS; i++) [f lineToPoint:NSMakePoint(pl.origin.x + pl.size.width * i / EQ_PTS, [self yOf:fmax(fmin(band[b][i], 19.5), -19.5)])];
-        [f lineToPoint:NSMakePoint(NSMaxX(pl), y0)]; [f closePath];
-        [[BandColor(b) colorWithAlphaComponent:off ? 0.05 : (b == self.sel ? 0.30 : 0.16)] setFill]; [f fill];
-    }
     NSBezierPath *(^path)(double *) = ^NSBezierPath *(double *v) {
         NSBezierPath *c = [NSBezierPath bezierPath];
         for (int i = 0; i <= EQ_PTS; i++) {
-            NSPoint q = NSMakePoint(pl.origin.x + pl.size.width * i / EQ_PTS, [self yOf:fmax(fmin(v[i], 19.5), -19.8)]);
+            NSPoint q = NSMakePoint(pl.origin.x + pl.size.width * i / EQ_PTS, [self yOf:fmax(fmin(v[i], lim), -lim - 0.3)]);
             if (i == 0) [c moveToPoint:q]; else [c lineToPoint:q];
         }
         return c;
     };
+    CGFloat dim = grab ? 0.35 : 1;
+    for (int b = 0; b < EQ_NODES; b++) {                                 // the selected (and hovered) bands' share
+        if (BandOn(p, b) < 0.5f && b != self.sel) continue;
+        if (![_picked containsIndex:(NSUInteger)b] && b != _hover && b != _drag) continue;
+        NSBezierPath *f = path(band[b]);
+        NSBezierPath *a = [f copy];
+        [a lineToPoint:NSMakePoint(NSMaxX(pl), y0)]; [a lineToPoint:NSMakePoint(pl.origin.x, y0)]; [a closePath];
+        BOOL bo = !BandAct(p, b);
+        [[BandColor(b) colorWithAlphaComponent:(off || bo ? 0.05 : ([_picked containsIndex:(NSUInteger)b] ? 0.26 : 0.13)) * dim] setFill]; [a fill];
+        [[BandColor(b) colorWithAlphaComponent:(off || bo ? 0.25 : 0.75) * dim] setStroke]; f.lineWidth = 1;
+        if (bo) { CGFloat dash[] = {3, 3}; [f setLineDash:dash count:2 phase:0]; }
+        [f stroke];
+    }
     BOOL anyDyn = NO;
     for (int i = 0; i <= EQ_PTS; i++) if (fabs(live[i] - tot[i]) > 0.05) { anyDyn = YES; break; }
+    // what a double-click here would add: the shape chosen by where the mouse is
+    int fb = FreeBand(p);
+    if (_inside && _hover < 0 && _drag < 0 && _mode == 0 && fb >= 0 && !off && !grab && NSPointInRect(_mouse, pl) && !NSPointInRect(_mouse, _boxRect)) {
+        int ty = [self shapeAt:_mouse];
+        double hz = [self hzOf:_mouse.x], db = chain_has_gain(ty) ? fmax(fmin([self dbOf:_mouse.y], 30), -30) : 0;
+        chain_bandf nb; chain_band_design(&nb, 48000, ty, fmin(hz, 21600), ty == EQ_NOTCH ? 4 : 1, db, 12, false, false);
+        static double pv[EQ_PTS + 1];
+        for (int i = 0; i <= EQ_PTS; i++) {
+            double w = 2 * M_PI * fmin([self hzOf:pl.origin.x + pl.size.width * i / EQ_PTS], 23900) / 48000;
+            pv[i] = tot[i] + 20 * log10(BandMagCS(&nb, cos(w), sin(w), cos(2 * w), sin(2 * w)) + 1e-12);
+        }
+        NSBezierPath *c = path(pv); CGFloat dash[] = {3, 3}; [c setLineDash:dash count:2 phase:0];
+        [RGB(0xefd9a3, 0.35) setStroke]; c.lineWidth = 1.2; [c stroke];
+    }
     NSBezierPath *c = path(tot);
     CGContextSaveGState(g);
-    if (!off) CGContextSetShadowWithColor(g, CGSizeZero, 6, RGB(0xefd9a3, 0.55).CGColor);
-    [(off ? kFaint : kGold) setStroke]; c.lineWidth = 2; [c stroke];
+    if (!off && !grab) CGContextSetShadowWithColor(g, CGSizeZero, 6, RGB(0xefd9a3, 0.55).CGColor);
+    [(off ? kFaint : [kGold colorWithAlphaComponent:grab ? 0.45 : 1]) setStroke]; c.lineWidth = 2.2; [c stroke];
     CGContextRestoreGState(g);
-    if (anyDyn && !off) {                                                // what the dynamic bands do right now
-        NSBezierPath *lc = path(live); lc.lineWidth = 1.4;
-        [RGB(0xffffff, 0.85) setStroke]; [lc stroke];
-    }
-    for (int i = 7; i >= 0; i--) {                                       // nodes
-        BOOL on = BandOn(p, i) > 0.5f, sel = i == self.sel, hov = i == _hover;
+    if (anyDyn && !off) { NSBezierPath *lc = path(live); lc.lineWidth = 1.4; [RGB(0xffffff, 0.85 * dim) setStroke]; [lc stroke]; }
+    for (int i = EQ_NODES - 1; i >= 0; i--) {                            // nodes
+        BOOL used = BandOn(p, i) > 0.5f, on = BandAct(p, i), sel = [_picked containsIndex:(NSUInteger)i], hov = i == _hover || i == _drag;
+        if (!used && !sel && !hov) continue;                             // free bands stay out of sight, as in Pro-Q; bypassed ones are hollow
         NSPoint q = [self node:i p:p];
-        NSColor *bc = BandColor(i);
-        if (i < 6 && on && p->eq_range[i] != 0 && self.dyn) {            // live position of a dynamic band
-            CGFloat ly = [self yOf:fmax(fmin([self liveDb:i p:p], 19.5), -19.5)];
-            [[bc colorWithAlphaComponent:0.55] setStroke];
-            NSBezierPath *ln = [NSBezierPath bezierPath]; [ln moveToPoint:q]; [ln lineToPoint:NSMakePoint(q.x, ly)]; ln.lineWidth = 2; [ln stroke];
-            [[NSBezierPath bezierPathWithOvalInRect:NSMakeRect(q.x - 3.5, ly - 3.5, 7, 7)] fill];
+        NSColor *bc = [BandColor(i) colorWithAlphaComponent:dim];
+        if (on && BandDyn(p, i)) {                                       // dynamic reach, and where the band is right now
+            BOOL dOff = p->eq_dynoff[i] > 0.5f;
+            CGFloat ry = [self yOf:fmax(fmin((p->eq_db[i] + p->eq_range[i]) * p->eq_scale / 100, lim), -lim)];
+            [[bc colorWithAlphaComponent:dOff ? 0.15 : 0.35] setFill];
+            FillOver(NSMakeRect(q.x - 1.5, fmin(q.y, ry), 3, fabs(ry - q.y)));
+            [[bc colorWithAlphaComponent:dOff ? 0.3 : 0.8] setFill]; FillOver(NSMakeRect(q.x - 6, ry - 1.5, 12, 3));
+            if (self.dyn && !dOff) {
+                CGFloat ly = [self yOf:fmax(fmin([self liveDb:i p:p] * p->eq_scale / 100, lim), -lim)];
+                [[bc colorWithAlphaComponent:0.9] setFill]; [[NSBezierPath bezierPathWithOvalInRect:NSMakeRect(q.x - 3.5, ly - 3.5, 7, 7)] fill];
+            }
         }
-        CGFloat rr = sel ? 10 : hov ? 9.5 : 8.5;
+        CGFloat rr = i == self.sel ? 8 : sel ? 7.5 : hov ? 7.5 : 6.5;
         NSBezierPath *o = [NSBezierPath bezierPathWithOvalInRect:NSMakeRect(q.x - rr, q.y - rr, 2 * rr, 2 * rr)];
         CGContextSaveGState(g);
-        if (on && sel) CGContextSetShadowWithColor(g, CGSizeZero, 9, [bc colorWithAlphaComponent:0.8].CGColor);
-        [(sel && on ? bc : RGB(0x0e0f10, 0.92)) setFill]; [o fill];
+        if (on && !grab) CGContextSetShadowWithColor(g, CGSizeZero, sel ? 10 : 5, [bc colorWithAlphaComponent:sel ? 0.9 : 0.5].CGColor);
+        [(on ? [bc colorWithAlphaComponent:(off ? 0.4 : 1) * dim] : RGB(0x0e0f10, 0.9)) setFill]; [o fill];
         CGContextRestoreGState(g);
-        [(on ? bc : RGB(0x55595c, 1)) setStroke]; o.lineWidth = 1.8;
-        if (!on) { CGFloat dash[] = {2, 2}; [o setLineDash:dash count:2 phase:0]; }
-        [o stroke];
-        NSString *t = i == 6 ? @"HP" : i == 7 ? @"LP" : [NSString stringWithFormat:@"%d", i + 1];
-        Text(t, NSMakePoint(q.x, q.y - 6), F(i >= 6 ? 7.5 : 9.5, NSFontWeightBold), sel && on ? RGB(0x151515, 1) : on ? bc : kFaint, 1, 0);
+        if (sel) { [RGB(0xffffff, (i == self.sel ? 0.95 : 0.6) * dim) setStroke]; o.lineWidth = 1.6; [o stroke]; }
+        else if (!on) { CGFloat dash[] = {2, 2}; [o setLineDash:dash count:2 phase:0]; [bc setStroke]; o.lineWidth = 1.4; [o stroke]; }
+        NSString *t = i == EQ_HP ? @"HP" : i == EQ_LP ? @"LP" : [NSString stringWithFormat:@"%d", i + 1];
+        Text(t, NSMakePoint(q.x, q.y - 5.5), F(i >= CHAIN_BANDS || i >= 9 ? 6.5 : 8.5, NSFontWeightBold), on ? RGB(0x141414, 0.9) : bc, 1, 0);
+        int pl2 = i < CHAIN_BANDS ? (int)(p->eq_place[i] + 0.5f) : 0;
+        if (self.stereo && pl2 > 0 && pl2 < EQ_PLACES)                   // where the band works: L, R, M or S over its dot
+            Text(@[@"", @"L", @"R", @"M", @"S"][pl2], NSMakePoint(q.x, q.y + rr + 1), F(8, NSFontWeightHeavy), bc, 1, 0);
     }
-    int s = self.sel; NSString *ro;                                      // read-out of the selected band
-    if (s >= 6) {
-        float hz = s == 6 ? p->hpf_hz : p->lpf_hz, sl = s == 6 ? p->hpf_slope : p->lpf_slope;
-        ro = [NSString stringWithFormat:@"%@ · %@ · %d dB/%@", BandName(s), Format(U_HZ, hz), (int)(chain_sections(sl) * 12), @"oct"];
-    } else {
-        NSArray *types = @[@"BELL", @"LOW SHELF", @"HIGH SHELF"];
-        int ty = (int)(p->eq_type[s] + 0.5f);
-        ro = [NSString stringWithFormat:@"%d · %@ · %@ · %@ · Q %.2f", s + 1, types[ty], Format(U_HZ, p->eq_hz[s]), Format(U_DB, p->eq_db[s]), p->eq_q[s]];
-        if (p->eq_range[s] != 0) ro = [ro stringByAppendingFormat:@" · DYN %+.0f dB @ %.0f dB", p->eq_range[s], p->eq_thr[s]];
+    if (_mode == 2 && _dragMoved) {                                          // selection rectangle
+        NSBezierPath *rb2 = [NSBezierPath bezierPathWithRect:NSInsetRect(_rubber, 0.5, 0.5)];
+        [RGB(0xefd9a3, 0.07) setFill]; [rb2 fill]; [RGB(0xefd9a3, 0.5) setStroke]; rb2.lineWidth = 1; [rb2 stroke];
     }
-    Text(ro, NSMakePoint(pl.origin.x + 2, NSMaxY(pl) + 7), FM(10, NSFontWeightSemibold), [BandColor(s) blendedColorWithFraction:0.35 ofColor:NSColor.whiteColor], 0, 0.8);
-    NSString *hint = SS(@"тяни точки · колесо — ширина Q · двойной клик — вкл/выкл", @"drag points · wheel = Q · double-click = on/off");
-    CGFloat roW = [ro sizeWithAttributes:@{NSFontAttributeName: FM(10, NSFontWeightSemibold), NSKernAttributeName: @0.8}].width;
-    CGFloat hW = [hint sizeWithAttributes:@{NSFontAttributeName: F(9.5, NSFontWeightRegular)}].width;
-    if (roW + hW + 30 < pl.size.width) Text(hint, NSMakePoint(NSMaxX(pl), NSMaxY(pl) + 7), F(9.5, NSFontWeightRegular), kFaint, 2, 0);
+    if (grab) {                                                          // Spectrum Grab: the main peaks get a label
+        for (NSNumber *n in [self peaks]) {
+            int i = n.intValue; const float *s = self.showSpec && self.spec ? self.spec : self.pre;
+            NSPoint q = NSMakePoint([self xOf:[self specHz:i]], [self specY:s[i]]);
+            [RGB(_permGrab ? 0x7fb4ff : 0xffffff, 0.95) setFill]; [[NSBezierPath bezierPathWithOvalInRect:NSMakeRect(q.x - 3, q.y - 3, 6, 6)] fill];
+            double hz = [self specHz:i];
+            NSString *lb = self.piano ? NoteName(hz) : Format(U_HZ, (float)hz);
+            Text(lb, NSMakePoint(q.x, fmin(q.y + 6, NSMaxY(pl) - 12)), F(8.5, NSFontWeightBold), RGB(0xffffff, 0.9), 1, 0);
+        }
+        Text(SS(@"Захват спектра: тяни пик", @"Spectrum Grab: drag a peak"), NSMakePoint(NSMidX(pl), NSMaxY(pl) - 13), F(8.5, NSFontWeightBold),
+             RGB(_permGrab ? 0x7fb4ff : 0xffffff, 0.6), 1, 0.4);
+    }
+    // the value display next to the dot under the mouse (or being dragged), with its quick buttons
+    int s = _drag >= 0 ? _drag : _hover >= 0 ? _hover : _boxBand;
+    _boxRect = NSZeroRect;
+    if (s >= 0 && !grab && (BandOn(p, s) > 0.5f || s == self.sel)) [self drawBox:s p:p plot:pl];
+    [self drawStrip:p plot:pl];
+    _rCache = 0;
+}
+- (void)drawStrip:(chain_params *)p plot:(NSRect)pl {
+    // the scale strip: piano keys or the frequency under the mouse
+    if (self.piano) [self drawPiano:p];
+    if (_inside && (NSPointInRect(_mouse, pl) || _mouse.y < pl.origin.y) && _mouse.x >= pl.origin.x && _mouse.x <= NSMaxX(pl)) {
+        double hz = [self hzOf:_mouse.x];
+        NSString *ft = self.piano ? [NSString stringWithFormat:@"%@ · %@", Format(U_HZ, (float)hz), NoteName(hz)] : Format(U_HZ, (float)hz);
+        NSFont *ff = FM(8.5, NSFontWeightSemibold);
+        CGFloat tw = [ft sizeWithAttributes:@{NSFontAttributeName: ff}].width + 10;
+        NSRect fr = NSMakeRect(fmin(fmax(_mouse.x - tw / 2, pl.origin.x), NSMaxX(pl) - tw), self.piano ? pl.origin.y + 2 : 2, tw, 14);
+        NSBezierPath *fp = [NSBezierPath bezierPathWithRoundedRect:fr xRadius:3 yRadius:3];
+        [RGB(0x0b0c0d, 0.92) setFill]; [fp fill]; [RGB(0xd9c07a, 0.5) setStroke]; fp.lineWidth = 1; [fp stroke];
+        Text(ft, NSMakePoint(NSMidX(fr), fr.origin.y + 2), ff, RGB(0xefd9a3, 1), 1, 0);
+    }
+    if (_f0 > EQ_F0 * 1.01 || _f1 < EQ_F1 * 0.99) {                        // zoomed: which part of the range is shown
+        CGFloat w = pl.size.width, a = log(_f0 / EQ_F0) / log(EQ_F1 / EQ_F0) * w, b2 = log(_f1 / EQ_F0) / log(EQ_F1 / EQ_F0) * w;
+        [RGB(0xffffff, 0.08) setFill]; FillOver(NSMakeRect(pl.origin.x, 0, w, 2));
+        [RGB(0xd9c07a, 0.7) setFill]; FillOver(NSMakeRect(pl.origin.x + a, 0, fmax(b2 - a, 3), 2));
+    }
+}
+- (void)drawBox:(int)s p:(chain_params *)p plot:(NSRect)pl {
+    int ty = BandShape(p, s);
+    NSFont *rf = FM(9.5, NSFontWeightSemibold);
+    NSString *fh = Format(U_HZ, BandHz(p, s));
+    if (self.piano) fh = [fh stringByAppendingFormat:@" %@", NoteName(BandHz(p, s))];
+    NSArray *parts = s >= CHAIN_BANDS ? @[fh, SlopeName(BandSlope(p, s))]
+                   : chain_has_gain(ty) ? @[fh, Format(U_DB, p->eq_db[s]), [NSString stringWithFormat:@"Q %.2f", p->eq_q[s]]]
+                                        : @[fh, [NSString stringWithFormat:@"Q %.2f", p->eq_q[s]]];
+    CGFloat tw = 0, sep = 10;
+    for (NSString *t in parts) tw += [t sizeWithAttributes:@{NSFontAttributeName: rf}].width;
+    tw += sep * (parts.count - 1);
+    int nb = s >= CHAIN_BANDS ? 3 : 5;                                   // bypass, (shape, solo,) delete, menu
+    CGFloat bw = 16, w = tw + 14 + nb * bw + 4, h = 18;
+    NSPoint q = [self node:s p:p];
+    NSRect box = NSMakeRect(q.x - w / 2, q.y + 13, w, h);
+    if (NSMaxY(box) > NSMaxY(pl)) box.origin.y = q.y - 13 - h;
+    box.origin.x = fmin(fmax(box.origin.x, pl.origin.x), NSMaxX(pl) - w);
+    _boxRect = NSInsetRect(box, -3, -3); _boxBand = s;
+    NSBezierPath *bb = [NSBezierPath bezierPathWithRoundedRect:box xRadius:4 yRadius:4];
+    [RGB(0x0b0c0d, 0.9) setFill]; [bb fill]; [[BandColor(s) colorWithAlphaComponent:0.6] setStroke]; bb.lineWidth = 1; [bb stroke];
+    NSColor *tc = [BandColor(s) blendedColorWithFraction:0.45 ofColor:NSColor.whiteColor];
+    CGFloat x = box.origin.x + 7;
+    int fi = 0;
+    for (int k = 0; k < 3; k++) _field[k] = NSZeroRect;
+    for (NSString *t in parts) {
+        CGFloat ww = [t sizeWithAttributes:@{NSFontAttributeName: rf}].width;
+        Text(t, NSMakePoint(x, box.origin.y + 3), rf, tc, 0, 0);
+        int field = s >= CHAIN_BANDS ? (fi == 0 ? 0 : -1) : chain_has_gain(ty) ? fi : (fi == 0 ? 0 : 2);
+        if (field >= 0) _field[field] = NSMakeRect(x - 3, box.origin.y, ww + 6, h);
+        x += ww + sep; fi++;
+    }
+    x = NSMaxX(box) - nb * bw - 2;
+    for (int k = 0; k < 5; k++) _btn[k] = NSZeroRect;
+    BOOL on = BandAct(p, s);
+    int kinds[5] = {0, 1, 2, 3, 4};
+    if (s >= CHAIN_BANDS) { kinds[0] = 0; kinds[1] = 3; kinds[2] = 4; }
+    for (int k = 0; k < nb; k++) {
+        NSRect br = NSMakeRect(x + k * bw, box.origin.y + 1, bw, h - 2);
+        _btn[kinds[k]] = br;
+        NSColor *ic = RGB(0xffffff, NSPointInRect(_mouse, br) ? 0.95 : 0.55);
+        switch (kinds[k]) {
+        case 0: {                                                        // bypass: a lamp, lit when the band is on
+            NSRect o = NSMakeRect(NSMidX(br) - 3.5, NSMidY(br) - 3.5, 7, 7);
+            [(on ? [BandColor(s) colorWithAlphaComponent:0.95] : RGB(0x3a3c3f, 1)) setFill]; [[NSBezierPath bezierPathWithOvalInRect:o] fill];
+            break;
+        }
+        case 1: ShapeIcon(ty, NSInsetRect(br, 1, 3), ic); break;
+        case 2: Text(@"S", NSMakePoint(NSMidX(br), br.origin.y + 2.5), F(9, NSFontWeightHeavy), _soloBand == s ? RGB(0xf7d58a, 1) : ic, 1, 0); break;
+        case 3: Text(@"×", NSMakePoint(NSMidX(br), br.origin.y + 1), F(12, NSFontWeightBold), ic, 1, 0); break;
+        case 4: Text(@"▾", NSMakePoint(NSMidX(br), br.origin.y + 2.5), F(9, NSFontWeightBold), ic, 1, 0); break;
+        }
+    }
+}
+// An 88-key keyboard along the bottom (A0 … C8 lit, the rest dim), with a dot for every band.
+- (void)drawPiano:(chain_params *)p {
+    NSRect pl = self.plot; CGFloat h = [self stripH] - 4, y = 2;
+    int n0 = (int)floor(12 * log2(_f0 / 440) + 69), n1 = (int)ceil(12 * log2(_f1 / 440) + 69);
+    for (int n = n0; n <= n1; n++) {
+        double a = 440 * pow(2, (n - 69 - 0.5) / 12), b = 440 * pow(2, (n - 69 + 0.5) / 12);
+        CGFloat x0 = fmax([self xOf:a], pl.origin.x), x1 = fmin([self xOf:b], NSMaxX(pl));
+        if (x1 <= x0) continue;
+        int pc = ((n % 12) + 12) % 12; BOOL black = pc == 1 || pc == 3 || pc == 6 || pc == 8 || pc == 10;
+        BOOL lit = n >= 21 && n <= 108;
+        if (black) { [RGB(0x111213, lit ? 1 : 0.5) setFill]; FillOver(NSMakeRect(x0, y + h * 0.35, x1 - x0, h * 0.65)); }
+        else {
+            [RGB(0xd9d6cc, lit ? 0.78 : 0.16) setFill]; FillOver(NSMakeRect(x0, y, x1 - x0, h));
+            if (pc == 0 || pc == 5) { [RGB(0x000000, 0.5) setFill]; FillOver(NSMakeRect(x0, y, 0.7, h)); }
+        }
+    }
+    for (int n = n0; n <= n1; n++) if ((((n % 12) + 12) % 12) == 0) {      // octave names on top of the keys (C1 … C8)
+        CGFloat x0 = [self xOf:440 * pow(2, (n - 69 - 0.5) / 12)], kw = [self xOf:440 * pow(2, (n - 69 + 0.5) / 12)] - x0;
+        if (x0 < pl.origin.x || x0 > NSMaxX(pl) - 12 || kw * 12 < 26) continue;
+        NSString *t = [NSString stringWithFormat:@"C%d", n / 12 - 1]; NSFont *cf = F(7, NSFontWeightHeavy);
+        CGFloat tw = [t sizeWithAttributes:@{NSFontAttributeName: cf}].width + 3;
+        [RGB(0xe6e3da, n >= 21 && n <= 108 ? 1 : 0.35) setFill]; [[NSBezierPath bezierPathWithRoundedRect:NSMakeRect(x0 + 0.5, y + 0.5, tw, 9) xRadius:2 yRadius:2] fill];
+        Text(t, NSMakePoint(x0 + 2, y + 0.5), cf, RGB(0x1a1a1a, 0.9), 0, 0);
+    }
+    for (int b = 0; b < EQ_NODES; b++) {
+        if (BandOn(p, b) < 0.5f) continue;
+        CGFloat x = [self xOf:BandHz(p, b)];
+        if (x < pl.origin.x || x > NSMaxX(pl)) continue;
+        NSRect o = NSMakeRect(x - 4, y + h * 0.5 - 4, 8, 8);
+        [[BandColor(b) colorWithAlphaComponent:0.95] setFill]; [[NSBezierPath bezierPathWithOvalInRect:o] fill];
+        [RGB(0x000000, 0.7) setStroke]; NSBezierPath *ob = [NSBezierPath bezierPathWithOvalInRect:o]; ob.lineWidth = 0.8; [ob stroke];
+    }
 }
 - (int)hit:(NSPoint)pt {
-    chain_params *p = self.params ? self.params() : NULL; if (!p) return -1;
-    int best = -1; CGFloat bd = 14;
-    for (int i = 0; i < 8; i++) { NSPoint q = [self node:i p:p]; CGFloat d = hypot(q.x - pt.x, q.y - pt.y); if (d < bd) { bd = d; best = i; } }
+    chain_params *p = [self P]; if (!p) return -1;
+    int best = -1; CGFloat bd = 12;
+    for (int i = 0; i < EQ_NODES; i++) {
+        if (BandOn(p, i) < 0.5f && ![_picked containsIndex:(NSUInteger)i]) continue;
+        NSPoint q = [self node:i p:p]; CGFloat d = hypot(q.x - pt.x, q.y - pt.y); if (d < bd) { bd = d; best = i; }
+    }
     return best;
 }
+- (int)hitRangeBar:(NSPoint)pt {
+    chain_params *p = [self P]; if (!p) return -1;
+    for (int i = 0; i < CHAIN_BANDS; i++) {
+        if (BandOn(p, i) < 0.5f || !BandDyn(p, i)) continue;
+        NSPoint q = [self node:i p:p]; CGFloat ry = [self yOf:(p->eq_db[i] + p->eq_range[i]) * p->eq_scale / 100];
+        if (fabs(pt.x - q.x) < 8 && fabs(pt.y - ry) < 5) return i;
+    }
+    return -1;
+}
+- (int)hitPiano:(NSPoint)pt {
+    chain_params *p = [self P]; if (!p || !self.piano || pt.y > [self stripH]) return -1;
+    int best = -1; CGFloat bd = 7;
+    for (int b = 0; b < EQ_NODES; b++) { if (BandOn(p, b) < 0.5f) continue; CGFloat d = fabs([self xOf:BandHz(p, b)] - pt.x); if (d < bd) { bd = d; best = b; } }
+    return best;
+}
+- (BOOL)nearCurve:(NSPoint)pt {
+    chain_params *p = [self P]; if (!p) return NO;
+    static double band[EQ_NODES][EQ_PTS + 1], tot[EQ_PTS + 1], live[EQ_PTS + 1];
+    [self curves:p band:band total:tot live:live];
+    NSRect pl = self.plot; int i = (int)lround((pt.x - pl.origin.x) / pl.size.width * EQ_PTS);
+    if (i < 0 || i > EQ_PTS) return NO;
+    return fabs([self yOf:tot[i]] - pt.y) < 5;
+}
+- (double)curveAt:(double)hz {
+    chain_params *p = [self P]; if (!p) return 0;
+    double t = 0, w = 2 * M_PI * fmin(hz, 23900) / 48000;
+    for (int b = 0; b < EQ_NODES; b++) {
+        if (!BandAct(p, b)) continue;
+        chain_bandf f; [self design:p node:b live:NO into:&f]; t += 20 * log10(BandMagCS(&f, cos(w), sin(w), cos(2 * w), sin(2 * w)) + 1e-12);
+    }
+    return t;
+}
 - (void)set:(NSString *)k v:(float)v { if (self.changed) self.changed(k, v); }
-- (void)pick:(int)i { if (i != self.sel) { self.sel = i; if (self.selChanged) self.selChanged(i); } }
+- (void)grouped:(void (^)(void))b { if (self.group) self.group(b); else b(); }
+- (void)pick:(int)i { if (i != self.sel || _picked.count != (i < 0 ? 0 : 1)) { self.sel = i; if (i >= 0) { [_picked removeAllIndexes]; [_picked addIndex:(NSUInteger)i]; } if (self.selChanged) self.selChanged(i); } }
+- (void)selectSet:(NSIndexSet *)s {
+    chain_params *p = [self P];
+    [_picked removeAllIndexes]; [_picked addIndexes:s];
+    int first = -1; double lo = 1e9;                                     // the card shows the lowest one
+    for (NSUInteger i = s.firstIndex; i != NSNotFound; i = [s indexGreaterThanIndex:i]) if (p && BandHz(p, (int)i) < lo) { lo = BandHz(p, (int)i); first = (int)i; }
+    _sel = first;
+    if (self.selChanged) self.selChanged(first);
+    [self setNeedsDisplay:YES];
+}
+// Bands on the display in frequency order.
+- (NSArray<NSNumber *> *)ordered {
+    chain_params *p = [self P]; NSMutableArray *a = [NSMutableArray array];
+    for (int b = 0; p && b < EQ_NODES; b++) if (BandOn(p, b) > 0.5f || b == self.sel) [a addObject:@(b)];
+    [a sortUsingComparator:^NSComparisonResult(NSNumber *x, NSNumber *y) { return BandHz(p, x.intValue) < BandHz(p, y.intValue) ? NSOrderedAscending : NSOrderedDescending; }];
+    return a;
+}
+- (int)neighbour:(int)i dir:(int)d {
+    NSArray *o = [self ordered]; if (!o.count) return -1;
+    NSUInteger k = [o indexOfObject:@(i)];
+    if (k == NSNotFound) return [o[0] intValue];
+    return [o[(k + o.count + d) % o.count] intValue];
+}
+// Where a double-click makes what: cuts at the far ends, a notch in the far low area, a bell elsewhere.
+- (int)shapeAt:(NSPoint)pt {
+    NSRect pl = self.plot; double hz = [self hzOf:pt.x];
+    if (pt.x < pl.origin.x + pl.size.width * 0.04 || hz < 20) return EQ_LOWCUT;
+    if (pt.x > NSMaxX(pl) - pl.size.width * 0.04 || hz > 20000) return EQ_HIGHCUT;
+    if (pt.y < pl.origin.y + pl.size.height * 0.1) return EQ_NOTCH;
+    return EQ_BELL;
+}
+- (void)clearBand:(int)b {                                             // every key of the band back to its default
+    NSString *pre = [NSString stringWithFormat:@"eq%d.", b + 1];
+    for (size_t k = 0; k < CHAIN_NKEYS; k++) if (!strncmp(kChainKeys[k].key, pre.UTF8String, pre.length))
+        [self set:@(kChainKeys[k].key) v:kChainKeys[k].def];
+}
+- (int)newBand:(int)ty hz:(double)hz db:(float)db q:(float)q dynamic:(BOOL)dyn {
+    chain_params *p = [self P]; if (!p) return -1;
+    int b = FreeBand(p); if (b < 0) return -1;
+    [self grouped:^{
+        [self clearBand:b];
+        [self set:BandKey(b, @"type") v:ty];
+        [self set:BandKey(b, @"hz") v:ValOf(KeyInfo(BandKey(b, @"hz")), U_HZ, FracOf(KeyInfo(BandKey(b, @"hz")), U_HZ, (float)fmin(fmax(hz, 5), 30000)))];
+        [self set:BandKey(b, @"q") v:ty == EQ_LOWSHELF || ty == EQ_HIGHSHELF || ty == EQ_TILT ? 0.7071f : q];
+        [self set:BandKey(b, @"db") v:0];                                // a free band's factory gain is not 0 for bands 1-6
+        if (chain_has_gain(ty)) {
+            float g = roundf(fmaxf(fminf(db, 30), -30) * 10) / 10;
+            if (dyn && chain_can_dyn(ty)) { [self set:BandKey(b, @"range") v:fabsf(g) < 0.5f ? -6 : g]; [self set:BandKey(b, @"auto") v:1]; }
+            else [self set:BandKey(b, @"db") v:g];
+        }
+        [self set:BandKey(b, @"on") v:1];
+    }];
+    return b;
+}
+- (int)createAt:(NSPoint)pt dynamic:(BOOL)dyn {
+    int ty = [self shapeAt:pt];
+    int b = [self newBand:ty hz:[self hzOf:pt.x] db:(float)[self dbOf:pt.y] q:ty == EQ_NOTCH ? 4 : 1 dynamic:dyn];
+    if (b >= 0) [self pick:b];
+    return b;
+}
+- (void)deleteBands:(NSIndexSet *)s {
+    NSIndexSet *c = [s copy];
+    [self grouped:^{
+        for (NSUInteger i = c.firstIndex; i != NSNotFound; i = [c indexGreaterThanIndex:i]) {
+            if ((int)i >= CHAIN_BANDS) [self set:BandKey((int)i, @"on") v:0]; else [self clearBand:(int)i];
+        }
+    }];
+    [self pick:-1];
+    [self setNeedsDisplay:YES];
+}
+- (NSIndexSet *)targets:(int)h { return [_picked containsIndex:(NSUInteger)h] ? [_picked copy] : [NSIndexSet indexSetWithIndex:(NSUInteger)h]; }
+- (void)cycleShape:(int)h {
+    chain_params *p = [self P]; if (!p || h >= CHAIN_BANDS) return;
+    int cur = BandShape(p, h), k = 0; for (int i = 0; i < EQ_TYPES; i++) if (kShapeOrder[i] == cur) k = i;
+    [self set:BandKey(h, @"type") v:kShapeOrder[(k + 1) % EQ_TYPES]];
+}
+- (void)cycleSlope:(int)h {
+    chain_params *p = [self P]; if (!p) return;
+    int ty = BandShape(p, h), n = ty == EQ_LOWCUT || ty == EQ_HIGHCUT ? N_SLOPES : N_SLOPES - 1, k = 0;
+    for (int i = 0; i < n; i++) if (kSlopes[i] <= BandSlope(p, h) + 0.1f) k = i;
+    [self set:BandKey(h, @"slope") v:kSlopes[(k + 1) % n]];
+}
+// ---- Spectrum Grab
+- (BOOL)grabbing { return _mode == 5 || _permGrab || _grabHover; }
+- (void)setGrab:(BOOL)on { _grabHover = on; if (!on) _permGrab = NO; [self setNeedsDisplay:YES]; }
+- (BOOL)overSpectrum:(NSPoint)pt {
+    const float *s = self.showSpec && self.spec ? self.spec : self.showPre ? self.pre : NULL;
+    if (!s || self.specN < 2 || !NSPointInRect(pt, self.plot)) return NO;
+    double hz = [self hzOf:pt.x]; int i = (int)floor(log(hz / 20) / log(1000) * self.specN);
+    if (i < 0 || i >= self.specN) return NO;
+    return pt.y < [self specY:s[i]] + 6 && s[i] > -self.anaRange + 6;
+}
+- (void)grabTimer { if (_inside && _hover < 0 && _mode == 0 && self.grabOn && [self overSpectrum:_mouse]) [self setGrab:YES]; }
+- (int)grabPeak:(int)bin {
+    const float *s = self.showSpec && self.spec ? self.spec : self.pre; if (!s) return -1;
+    int lo = bin, hi = bin;                                              // Q from where the peak falls 3 dB away
+    while (lo > 0 && s[lo] > s[bin] - 3) lo--;
+    while (hi < self.specN - 1 && s[hi] > s[bin] - 3) hi++;
+    double f = [self specHz:bin], bw = [self specHz:hi] - [self specHz:lo];
+    float q = (float)fmin(fmax(f / fmax(bw, 1), 0.5), 12);
+    return [self newBand:EQ_BELL hz:f db:0 q:q dynamic:NO];
+}
+// ---- text entry ("2k", "A4", "C#2+13", "2x", "50%")
+- (BOOL)enter:(NSString *)t field:(int)f band:(int)b {
+    chain_params *p = [self P]; if (!p || !t.length) return NO;
+    NSString *key = BandKey(b, f == 0 ? @"hz" : f == 1 ? @"db" : @"q");
+    const chain_key *ki = KeyInfo(key); if (!ki) return NO;
+    Unit u = f == 0 ? U_HZ : f == 1 ? U_DB : U_Q;
+    NSString *c = [t stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceCharacterSet];
+    float v;
+    if ([c hasSuffix:@"%"]) v = ValOf(ki, u, Parse(U_PCT, c));
+    else v = Parse(u, c);
+    if (!isfinite(v) || (u != U_DB && v <= 0)) return NO;
+    [self set:key v:fminf(fmaxf(v, ki->min), ki->max)];
+    if (self.moved) self.moved();
+    [self setNeedsDisplay:YES];
+    return YES;
+}
+- (void)openEntry:(int)b field:(int)f {
+    chain_params *p = [self P]; if (!p) return;
+    if (b >= CHAIN_BANDS) f = 0;
+    else if (f == 1 && !chain_has_gain(BandShape(p, b))) f = 2;
+    _entryBand = b; _entryField = f; _boxBand = b;
+    if (!_entry) {
+        _entry = [[NSTextField alloc] initWithFrame:NSZeroRect];
+        _entry.font = FM(10, NSFontWeightSemibold); _entry.bezeled = NO; _entry.drawsBackground = YES;
+        _entry.backgroundColor = RGB(0x1c1d1f, 1); _entry.textColor = RGB(0xffffff, 1); _entry.focusRingType = NSFocusRingTypeNone;
+        _entry.delegate = self; [self addSubview:_entry];
+    }
+    float v = f == 0 ? BandHz(p, b) : f == 1 ? p->eq_db[b] : p->eq_q[b];
+    _entry.stringValue = f == 0 ? (v >= 1000 ? [NSString stringWithFormat:@"%gk", roundf(v / 10) / 100] : [NSString stringWithFormat:@"%g", roundf(v * 10) / 10])
+                                : [NSString stringWithFormat:@"%g", roundf(v * 100) / 100];
+    NSPoint q = [self node:b p:p];
+    NSRect r = NSMakeRect(q.x - 40, q.y + 12, 80, 18);
+    if (NSMaxY(r) > NSMaxY(self.plot)) r.origin.y = q.y - 30;
+    r.origin.x = fmin(fmax(r.origin.x, self.plot.origin.x), NSMaxX(self.plot) - 80);
+    _entry.frame = r; _entry.hidden = NO;
+    _entry.placeholderString = f == 0 ? @"Hz · 2k · A4" : f == 1 ? @"dB · 2x" : @"Q";
+    [self.window makeFirstResponder:_entry];
+    [_entry selectText:nil];
+}
+- (void)closeEntry:(BOOL)commit {
+    if (!_entry || _entry.hidden) return;
+    if (commit) [self enter:_entry.stringValue field:_entryField band:_entryBand];
+    _entry.hidden = YES; _entryBand = -1;
+    [self.window makeFirstResponder:self];
+    [self setNeedsDisplay:YES];
+}
+- (BOOL)control:(NSControl *)c textView:(NSTextView *)tv doCommandBySelector:(SEL)cmd {
+    (void)c; (void)tv;
+    if (cmd == @selector(insertTab:) || cmd == @selector(insertBacktab:)) {     // Tab: on to the next value
+        int b = _entryBand, f = _entryField; [self enter:_entry.stringValue field:f band:b];
+        chain_params *p = [self P]; BOOL gain = p && b < CHAIN_BANDS && chain_has_gain(BandShape(p, b));
+        int d = cmd == @selector(insertTab:) ? 1 : 2;
+        int nf = b >= CHAIN_BANDS ? 0 : (f + d) % 3; if (nf == 1 && !gain) nf = (nf + d) % 3;
+        [self openEntry:b field:nf];
+        return YES;
+    }
+    if (cmd == @selector(cancelOperation:)) { [self closeEntry:NO]; return YES; }
+    if (cmd == @selector(insertNewline:)) { [self closeEntry:YES]; return YES; }
+    return NO;
+}
+- (void)controlTextDidEndEditing:(NSNotification *)n { (void)n; if (_entry && !_entry.hidden) [self closeEntry:YES]; }
+// ---- mouse
+- (void)pickRange:(NSMenuItem *)m { self.range = (float)m.tag; if (self.rangeChanged) self.rangeChanged(self.range); if (self.moved) self.moved(); }
 - (void)mouseDown:(NSEvent *)e {
-    int h = [self hit:[self convertPoint:e.locationInWindow fromView:nil]];
-    if (h < 0) return;
-    [self pick:h]; _drag = h;
-    if (e.clickCount == 2) { [self set:BandKey(h, @"on") v:BandOn(self.params(), h) > 0.5f ? 0 : 1]; _drag = -1; }
-    [self setNeedsDisplay:YES];
-}
-- (void)mouseDragged:(NSEvent *)e {
-    if (_drag < 0) return;
     NSPoint pt = [self convertPoint:e.locationInWindow fromView:nil];
-    chain_params *p = self.params();
-    int i = _drag;
-    const chain_key *kh = KeyInfo(BandKey(i, @"hz"));
-    float hz = ValOf(kh, U_HZ, FracOf(kh, U_HZ, (float)[self hzOf:pt.x]));
-    if (BandOn(p, i) < 0.5f) [self set:BandKey(i, @"on") v:1];
-    [self set:BandKey(i, @"hz") v:hz];
-    if (i < 6) [self set:BandKey(i, @"db") v:roundf(fmaxf(fminf((float)[self dbOf:pt.y], 18), -18) * 10) / 10];
+    chain_params *p = [self P]; if (!p) return;
+    [self closeEntry:YES];
+    [self.window makeFirstResponder:self];
+    NSEventModifierFlags mf = e.modifierFlags;
+    BOOL cmd = (mf & NSEventModifierFlagCommand) != 0, opt = (mf & NSEventModifierFlagOption) != 0, sh = (mf & NSEventModifierFlagShift) != 0;
+    _down = pt; _virt = pt; _last = pt; _press = pt; _dragMoved = NO; _axis = 0; _newBand = NO;
+    if (NSPointInRect(pt, _rangeHit)) {
+        NSMenu *m = [NSMenu new];
+        for (int i = 0; i < 4; i++) {
+            NSMenuItem *it = [m addItemWithTitle:[NSString stringWithFormat:@"± %g dB", kRanges[i]] action:@selector(pickRange:) keyEquivalent:@""];
+            it.target = self; it.tag = (NSInteger)kRanges[i]; it.state = fabsf(self.range - kRanges[i]) < 0.1f;
+        }
+        [m popUpMenuPositioningItem:nil atLocation:NSMakePoint(_rangeHit.origin.x, _rangeHit.origin.y) inView:self];
+        return;
+    }
+    NSRect pl = self.plot;
+    if (pt.y < pl.origin.y) {                                            // the scale strip: piano keys, or zoom
+        int pb = [self hitPiano:pt];
+        if (pb >= 0) {
+            _pianoBand = pb; _mode = 7;
+            [self set:BandKey(pb, @"hz") v:(float)fmin(fmax(QuantNote(BandHz(p, pb)), 5), 30000)];
+            [self pick:pb];
+            if (self.moved) self.moved();
+            [self setNeedsDisplay:YES]; return;
+        }
+        if (e.clickCount == 2) { [self resetZoom]; return; }
+        _mode = 3; _zoomHz = [self hzOf:pt.x]; _z0 = _f0; _z1 = _f1;
+        return;
+    }
+    if (!NSIsEmptyRect(_boxRect) && NSPointInRect(pt, _boxRect) && _boxBand >= 0) {   // the value display
+        int b = _boxBand;
+        if (NSPointInRect(pt, _btn[0])) { [self set:ActKey(b) v:BandAct(p, b) ? 0 : 1]; [self setNeedsDisplay:YES]; return; }
+        if (NSPointInRect(pt, _btn[1])) { [self cycleShape:b]; if (self.selChanged && b == self.sel) self.selChanged(b); [self setNeedsDisplay:YES]; return; }
+        if (NSPointInRect(pt, _btn[2])) { _soloBand = b; _mode = 6; _hz0[b] = BandHz(p, b); if (self.solo) self.solo(b, YES); [self setNeedsDisplay:YES]; return; }
+        if (NSPointInRect(pt, _btn[3])) { [self deleteBands:[NSIndexSet indexSetWithIndex:(NSUInteger)b]]; _boxBand = -1; return; }
+        if (NSPointInRect(pt, _btn[4])) { if (![_picked containsIndex:(NSUInteger)b]) [self pick:b]; [NSMenu popUpContextMenu:[self bandMenu:b] withEvent:e forView:self]; return; }
+        for (int f = 0; f < 3; f++) if (NSPointInRect(pt, _field[f]) && e.clickCount == 2) { [self openEntry:b field:f]; return; }
+    }
+    int h = [self hit:pt];
+    if (h < 0) {
+        int rb = [self hitRangeBar:pt];
+        if (rb >= 0) { if (![_picked containsIndex:(NSUInteger)rb]) [self pick:rb]; _rangeBand = rb; _mode = 4; [self snapshot]; return; }
+    }
+    if (h < 0 && self.grabbing) {                                        // Spectrum Grab: a peak becomes a bell
+        for (NSNumber *n in [self peaks]) {
+            const float *s = self.showSpec && self.spec ? self.spec : self.pre; int i = n.intValue;
+            if (hypot([self xOf:[self specHz:i]] - pt.x, [self specY:s[i]] - pt.y) < 10) {
+                int b = [self grabPeak:i];
+                if (b < 0) return;
+                [self pick:b]; _drag = b; _mode = 5; _newBand = YES; [self snapshot];
+                _virt = [self node:b p:p]; _down = _virt;
+                return;
+            }
+        }
+        if (_permGrab) { [self setGrab:NO]; return; }                    // a click beside the peaks ends it
+    }
+    if (h < 0) {
+        if (e.clickCount == 2 || (cmd && !sh)) {                         // a new band: double-click or ⌘-click (⌥: dynamic)
+            int b = [self createAt:pt dynamic:opt];
+            if (b >= 0) { _drag = b; _hover = b; _mode = 1; _newBand = YES; [self snapshot]; _virt = [self node:b p:p]; _down = _virt; }
+            [self setNeedsDisplay:YES]; return;
+        }
+        if ([self nearCurve:pt] && FreeBand(p) >= 0) {                   // drag the yellow curve: a new band (shelves at the ends)
+            double hz = [self hzOf:pt.x];
+            int ty = hz < 70 ? EQ_LOWSHELF : hz > 9000 ? EQ_HIGHSHELF : EQ_BELL;
+            int b = [self newBand:ty hz:hz db:0 q:1 dynamic:NO];
+            if (b >= 0) {
+                [self pick:b]; _drag = b; _mode = 1; _newBand = YES; _dynNew = opt; [self snapshot];
+                _virt = pt; _down = pt;
+            }
+            [self setNeedsDisplay:YES]; return;
+        }
+        _mode = 2; _rubber = NSMakeRect(pt.x, pt.y, 0, 0);
+        if (self.grabOn && (self.showSpec || self.showPre)) [self performSelector:@selector(holdGrab) withObject:nil afterDelay:0.6];
+        return;
+    }
+    if (opt && cmd) { [self grouped:^{ for (NSNumber *x in [self arr:[self targets:h]]) [self cycleShape:x.intValue]; }]; if (self.selChanged) self.selChanged(self.sel); [self setNeedsDisplay:YES]; return; }
+    if (opt && sh) { [self grouped:^{ for (NSNumber *x in [self arr:[self targets:h]]) [self cycleSlope:x.intValue]; }]; [self setNeedsDisplay:YES]; return; }
+    if (opt || cmd) {                                                    // ⌥ / ⌘: a click (bypass / selection) or a drag (one axis / Q), decided on release
+        _clickBand = h; _clickMods = opt ? 1 : 2;
+        _drag = h; _mode = 1; [self snapshot];
+        _virt = [self node:h p:p]; _down = _virt; _last = pt;
+        [self setNeedsDisplay:YES]; return;
+    }
+    if (sh && self.sel >= 0) {                                           // ⇧-click: everything between, in display order
+        NSArray *o = [self ordered]; NSUInteger a = [o indexOfObject:@(self.sel)], b = [o indexOfObject:@(h)];
+        if (a != NSNotFound && b != NSNotFound) {
+            NSMutableIndexSet *s = [NSMutableIndexSet indexSet];
+            for (NSUInteger k = MIN(a, b); k <= MAX(a, b); k++) [s addIndex:[o[k] unsignedIntegerValue]];
+            [self selectSet:s]; return;
+        }
+    }
+    if (e.clickCount == 2) { [self openEntry:h field:0]; return; }       // double-click a dot: type the values
+    if (![_picked containsIndex:(NSUInteger)h]) [self pick:h];
+    else if (h != self.sel) { _sel = h; if (self.selChanged) self.selChanged(h); }
+    _drag = h; _mode = 1; [self snapshot];
+    _virt = [self node:h p:p]; _down = _virt; _last = pt;
     [self setNeedsDisplay:YES];
 }
-- (void)mouseUp:(NSEvent *)e { (void)e; _drag = -1; }
+- (NSArray<NSNumber *> *)arr:(NSIndexSet *)s { NSMutableArray *a = [NSMutableArray array]; for (NSUInteger i = s.firstIndex; i != NSNotFound; i = [s indexGreaterThanIndex:i]) [a addObject:@(i)]; return a; }
+- (void)snapshot {                                                       // the values a drag starts from
+    chain_params *p = [self P]; if (!p) return;
+    for (int b = 0; b < EQ_NODES; b++) {
+        _hz0[b] = BandHz(p, b);
+        _db0[b] = b < CHAIN_BANDS ? p->eq_db[b] : 0; _q0[b] = b < CHAIN_BANDS ? p->eq_q[b] : 1; _rg0[b] = b < CHAIN_BANDS ? p->eq_range[b] : 0;
+    }
+}
+- (void)holdGrab { if (_mode == 2 && !_dragMoved) { _permGrab = YES; _mode = 0; [self setNeedsDisplay:YES]; } }
+- (NSMenu *)bandMenu:(int)h {
+    chain_params *p = [self P];
+    NSMenu *m = [NSMenu new];
+    if (h < CHAIN_BANDS) {
+        for (int k = 0; k < EQ_TYPES; k++) {
+            int t = kShapeOrder[k];
+            NSMenuItem *it = [m addItemWithTitle:ShapeName(t) action:@selector(menuType:) keyEquivalent:@""];
+            it.target = self; it.tag = t; it.state = BandShape(p, h) == t; it.image = ShapeImage(t);
+        }
+        [m addItem:NSMenuItem.separatorItem];
+    }
+    NSMenuItem *sl = [m addItemWithTitle:SS(@"Крутизна", @"Slope") action:nil keyEquivalent:@""];
+    NSMenu *sm = [NSMenu new]; int ty = BandShape(p, h);
+    for (int k = 0; k < N_SLOPES; k++) {
+        if (kSlopes[k] >= EQ_BRICKWALL && ty != EQ_LOWCUT && ty != EQ_HIGHCUT) continue;
+        NSMenuItem *it = [sm addItemWithTitle:SlopeName(kSlopes[k]) action:@selector(menuSlope:) keyEquivalent:@""];
+        it.target = self; it.tag = (NSInteger)kSlopes[k]; it.state = fabsf(BandSlope(p, h) - kSlopes[k]) < 0.1f;
+    }
+    sl.submenu = sm;
+    if (h < CHAIN_BANDS && self.stereo) {
+        NSMenuItem *pi = [m addItemWithTitle:SS(@"Стерео", @"Stereo placement") action:nil keyEquivalent:@""];
+        NSMenu *pm = [NSMenu new];
+        NSArray *pn = @[SS(@"Оба канала", @"Stereo"), SS(@"Левый", @"Left"), SS(@"Правый", @"Right"), SS(@"Середина (M)", @"Mid"), SS(@"Бока (S)", @"Side")];
+        for (int k = 0; k < EQ_PLACES; k++) { NSMenuItem *it = [pm addItemWithTitle:pn[k] action:@selector(menuPlace:) keyEquivalent:@""]; it.target = self; it.tag = k; it.state = (int)(p->eq_place[h] + 0.5f) == k; }
+        pi.submenu = pm;
+    }
+    if (h < CHAIN_BANDS && chain_can_dyn(ty)) {
+        [m addItem:NSMenuItem.separatorItem];
+        BOOL dy = BandDyn(p, h);
+        NSMenuItem *it = [m addItemWithTitle:dy ? SS(@"Сделать статичной", @"Make static") : SS(@"Сделать динамической", @"Make dynamic") action:@selector(menuDyn:) keyEquivalent:@""];
+        it.target = self; it.tag = h;
+        if (dy) {
+            it = [m addItemWithTitle:SS(@"Авто-порог", @"Auto threshold") action:@selector(menuFlag:) keyEquivalent:@""]; it.target = self; it.representedObject = @"auto"; it.state = p->eq_auto[h] > 0.5f;
+            it = [m addItemWithTitle:SS(@"Обойти динамику", @"Bypass dynamics") action:@selector(menuFlag:) keyEquivalent:@""]; it.target = self; it.representedObject = @"dynoff"; it.state = p->eq_dynoff[h] > 0.5f;
+        }
+    }
+    if (h < CHAIN_BANDS && chain_has_gain(ty)) {
+        if (!chain_can_dyn(ty)) [m addItem:NSMenuItem.separatorItem];
+        NSMenuItem *it = [m addItemWithTitle:SS(@"Перевернуть усиление", @"Invert gain") action:@selector(menuInvert:) keyEquivalent:@""]; it.target = self;
+        if (ty == EQ_BELL) { it = [m addItemWithTitle:SS(@"Связь усиления и Q (как аналог)", @"Gain-Q interaction") action:@selector(menuFlag:) keyEquivalent:@""]; it.target = self; it.representedObject = @"gq"; it.state = p->eq_gq[h] > 0.5f; }
+    }
+    [m addItem:NSMenuItem.separatorItem];
+    NSMenuItem *by = [m addItemWithTitle:SS(@"Обход полосы", @"Bypass band") action:@selector(menuBypass:) keyEquivalent:@""]; by.target = self; by.state = !BandAct(p, h);
+    NSMenuItem *of = [m addItemWithTitle:SS(@"Удалить полосу", @"Delete band") action:@selector(menuOff:) keyEquivalent:@""]; of.target = self;
+    return m;
+}
+- (void)rightMouseDown:(NSEvent *)e {
+    NSPoint pt = [self convertPoint:e.locationInWindow fromView:nil];
+    int h = [self hit:pt]; chain_params *p = [self P];
+    if (!p) return;
+    if (h < 0) {                                                         // the background: display and analyser options
+        NSMenu *m = [NSMenu new];
+        NSMenuItem *z = [m addItemWithTitle:SS(@"Сбросить масштаб частот", @"Reset frequency zoom") action:@selector(resetZoom) keyEquivalent:@""]; z.target = self;
+        NSMenuItem *pi = [m addItemWithTitle:SS(@"Клавиатура пианино", @"Piano display") action:@selector(menuPiano) keyEquivalent:@""]; pi.target = self; pi.state = self.piano;
+        if (self.anaMenu) self.anaMenu(m);
+        [NSMenu popUpContextMenu:m withEvent:e forView:self];
+        return;
+    }
+    if (![_picked containsIndex:(NSUInteger)h]) [self pick:h];
+    [NSMenu popUpContextMenu:[self bandMenu:h] withEvent:e forView:self];
+}
+- (void)menuPiano { self.piano = !self.piano; if (self.pianoChanged) self.pianoChanged(self.piano); if (self.moved) self.moved(); [self setNeedsDisplay:YES]; }
+- (void)eachPicked:(void (^)(int b))f { NSIndexSet *s = [_picked copy]; [self grouped:^{ for (NSUInteger i = s.firstIndex; i != NSNotFound; i = [s indexGreaterThanIndex:i]) f((int)i); }]; if (self.selChanged) self.selChanged(self.sel); [self setNeedsDisplay:YES]; }
+- (void)menuType:(NSMenuItem *)m { int t = (int)m.tag; [self eachPicked:^(int b) { if (b < CHAIN_BANDS) [self set:BandKey(b, @"type") v:t]; }]; }
+- (void)menuSlope:(NSMenuItem *)m {
+    float s = (float)m.tag; chain_params *p = [self P];
+    [self eachPicked:^(int b) { int t = BandShape(p, b); [self set:BandKey(b, @"slope") v:s >= EQ_BRICKWALL && t != EQ_LOWCUT && t != EQ_HIGHCUT ? 96 : s]; }];
+}
+- (void)menuPlace:(NSMenuItem *)m { int k = (int)m.tag; [self eachPicked:^(int b) { if (b < CHAIN_BANDS) [self set:BandKey(b, @"place") v:k]; }]; }
+- (void)menuDyn:(NSMenuItem *)m {
+    chain_params *p = [self P]; BOOL make = !BandDyn(p, (int)m.tag);
+    [self eachPicked:^(int b) {
+        if (b >= CHAIN_BANDS || !chain_can_dyn(BandShape(p, b))) return;
+        if (make) { [self set:BandKey(b, @"range") v:p->eq_db[b] > 0 ? -6 : 6]; [self set:BandKey(b, @"auto") v:1]; }
+        else { [self set:BandKey(b, @"range") v:0]; [self set:BandKey(b, @"dynoff") v:0]; }
+    }];
+}
+- (void)menuFlag:(NSMenuItem *)m {
+    chain_params *p = [self P]; NSString *f = m.representedObject; float to = m.state ? 0 : 1; (void)p;
+    [self eachPicked:^(int b) { if (b < CHAIN_BANDS) [self set:BandKey(b, f) v:to]; }];
+}
+- (void)menuInvert:(NSMenuItem *)m {
+    (void)m; chain_params *p = [self P];
+    [self eachPicked:^(int b) { if (b < CHAIN_BANDS) { [self set:BandKey(b, @"db") v:-p->eq_db[b]]; if (p->eq_range[b] != 0) [self set:BandKey(b, @"range") v:-p->eq_range[b]]; } }];
+}
+- (void)menuBypass:(NSMenuItem *)m { (void)m; chain_params *p = [self P]; float to = BandAct(p, self.sel >= 0 ? self.sel : 0) ? 0 : 1; [self eachPicked:^(int b) { [self set:ActKey(b) v:to]; }]; }
+- (void)menuOff:(NSMenuItem *)m { (void)m; [self deleteBands:_picked]; }
+- (void)mouseDragged:(NSEvent *)e {
+    NSPoint pt = [self convertPoint:e.locationInWindow fromView:nil];
+    chain_params *p = [self P]; if (!p) return;
+    NSEventModifierFlags mf = e.modifierFlags;
+    BOOL fine = (mf & NSEventModifierFlagShift) != 0, cmd = (mf & NSEventModifierFlagCommand) != 0, opt = (mf & NSEventModifierFlagOption) != 0;
+    CGFloat k = fine ? 0.25 : 1;
+    _virt.x += (pt.x - _last.x) * k; _virt.y += (pt.y - _last.y) * k; _last = pt;   // ⇧ mid-drag slows it from here on
+    if (hypot(pt.x - _press.x, pt.y - _press.y) > 2) { _dragMoved = YES; [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(holdGrab) object:nil]; }
+    NSRect pl = self.plot;
+    switch (_mode) {
+    case 2: {                                                            // selection rectangle
+        _rubber = NSMakeRect(fmin(_down.x, pt.x), fmin(_down.y, pt.y), fabs(pt.x - _down.x), fabs(pt.y - _down.y));
+        NSMutableIndexSet *s = [NSMutableIndexSet indexSet];
+        for (int b = 0; b < EQ_NODES; b++) if (BandOn(p, b) > 0.5f && NSPointInRect([self node:b p:p], _rubber)) [s addIndex:(NSUInteger)b];
+        if (![s isEqualToIndexSet:_picked]) [self selectSet:s];
+        [self setNeedsDisplay:YES]; return;
+    }
+    case 3: {                                                            // the scale: up / down zooms at the clicked frequency, sideways moves
+        double span0 = log(_z1 / _z0), span = span0 * exp((pt.y - _down.y) * 0.012);
+        span = fmin(fmax(span, log(2)), log(EQ_F1 / EQ_F0));
+        double frac = log(_zoomHz / _z0) / span0;                        // keep the clicked frequency under the mouse
+        double a = _zoomHz / exp(frac * span);
+        a /= exp((pt.x - _down.x) / pl.size.width * span);
+        [self zoomTo:a :a * exp(span)];
+        return;
+    }
+    case 4: {                                                            // the dynamic range bar
+        float d = (float)([self dbOf:_virt.y] - [self dbOf:_down.y]);
+        NSIndexSet *s = [self targets:_rangeBand];
+        for (NSUInteger i = s.firstIndex; i != NSNotFound; i = [s indexGreaterThanIndex:i])
+            if ((int)i < CHAIN_BANDS && BandDyn(p, (int)i)) [self set:BandKey((int)i, @"range") v:roundf(fminf(fmaxf(_rg0[i] + d, -30), 30) * 10) / 10];
+        if (self.moved) self.moved(); [self setNeedsDisplay:YES]; return;
+    }
+    case 6: {                                                            // solo: sideways moves the band
+        int b = _soloBand; if (b < 0) return;
+        double hz = _hz0[b] * pow(_f1 / _f0, (pt.x - _down.x) / pl.size.width);
+        [self set:BandKey(b, @"hz") v:ValOf(KeyInfo(BandKey(b, @"hz")), U_HZ, FracOf(KeyInfo(BandKey(b, @"hz")), U_HZ, (float)hz))];
+        if (self.moved) self.moved(); [self setNeedsDisplay:YES]; return;
+    }
+    case 7: {                                                            // piano: drag in whole notes
+        int b = _pianoBand; if (b < 0) return;
+        [self set:BandKey(b, @"hz") v:(float)fmin(fmax(QuantNote([self hzOf:pt.x]), 5), 30000)];
+        if (self.moved) self.moved(); [self setNeedsDisplay:YES]; return;
+    }
+    case 1: case 5: break;
+    default: return;
+    }
+    if (_drag < 0) return;
+    CGFloat dx = _virt.x - _down.x, dy = _virt.y - _down.y;
+    if (opt && !_newBand) {                                              // ⌥: one direction only, the first one moved in
+        if (!_axis && hypot(dx, dy) > 4) _axis = fabs(dx) > fabs(dy) ? 1 : 2;
+        if (_axis == 1) dy = 0; else if (_axis == 2) dx = 0; else { dx = 0; dy = 0; }
+    }
+    int m = _drag;
+    double ratio = pow(_f1 / _f0, dx / pl.size.width);
+    float g0 = _db0[m], gNew = (float)([self dbOf:[self yOf:g0 * p->eq_scale / 100] + dy] / fmax(p->eq_scale / 100, 0.01));
+    NSIndexSet *s = [self targets:m];
+    BOOL dynCreate = _newBand && _dynNew;
+    for (NSUInteger i = s.firstIndex; i != NSNotFound; i = [s indexGreaterThanIndex:i]) {
+        int b = (int)i;
+        NSString *hk = BandKey(b, @"hz"); const chain_key *ki = KeyInfo(hk);
+        [self set:hk v:ValOf(ki, U_HZ, FracOf(ki, U_HZ, (float)(_hz0[b] * ratio)))];
+        if (b >= CHAIN_BANDS) continue;
+        if (cmd) { [self set:BandKey(b, @"q") v:roundf(fminf(fmaxf(_q0[b] * expf((float)dy * 0.012f), 0.025f), 40) * 100) / 100]; continue; }   // ⌘: vertical = Q
+        if (!chain_has_gain(BandShape(p, b))) continue;
+        if (dynCreate && b == m) { [self set:BandKey(b, @"range") v:roundf(fminf(fmaxf(gNew, -30), 30) * 10) / 10]; if (fabsf(gNew) > 0.3f) [self set:BandKey(b, @"auto") v:1]; continue; }
+        float g = b == m ? gNew : fabsf(g0) > 0.3f ? _db0[b] * gNew / g0 : _db0[b] + (gNew - g0);   // others scale with the dragged one
+        [self set:BandKey(b, @"db") v:roundf(fminf(fmaxf(g, -30), 30) * 10) / 10];
+    }
+    if (self.moved) self.moved();
+    [self setNeedsDisplay:YES];
+}
+- (void)mouseUp:(NSEvent *)e {
+    [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(holdGrab) object:nil];
+    BOOL cmd = (e.modifierFlags & NSEventModifierFlagCommand) != 0;
+    if (_mode == 2 && !_dragMoved && !cmd) { [self pick:-1]; if (_grabHover && !_permGrab) [self setGrab:NO]; }
+    if (_mode == 1 && _clickBand >= 0 && !_dragMoved) {
+        int h = _clickBand; chain_params *p = [self P];
+        if (_clickMods == 1 && p) {                                      // ⌥-click: bypass
+            float to = BandAct(p, h) ? 0 : 1;
+            [self grouped:^{ for (NSNumber *x in [self arr:[self targets:h]]) [self set:ActKey(x.intValue) v:to]; }];
+        } else if (_clickMods == 2) {                                    // ⌘-click: add to / take out of the selection
+            NSMutableIndexSet *s = [_picked mutableCopy];
+            if ([s containsIndex:(NSUInteger)h]) [s removeIndex:(NSUInteger)h]; else [s addIndex:(NSUInteger)h];
+            [self selectSet:s];
+        }
+    }
+    _clickBand = -1;
+    if (_mode == 6 && _soloBand >= 0) { if (self.solo) self.solo(_soloBand, NO); _soloBand = -1; }
+    if (_mode == 5 && !_permGrab) [self setGrab:NO];
+    _mode = 0; _drag = -1; _newBand = NO; _dynNew = NO; _pianoBand = -1; _rangeBand = -1;
+    [self setNeedsDisplay:YES];
+}
 - (void)mouseMoved:(NSEvent *)e {
-    int h = [self hit:[self convertPoint:e.locationInWindow fromView:nil]];
-    if (h != _hover) { _hover = h; [self setNeedsDisplay:YES]; }
-}
-- (void)mouseExited:(NSEvent *)e { (void)e; _hover = -1; [self setNeedsDisplay:YES]; }
-- (void)scrollWheel:(NSEvent *)e {
-    int i = _hover >= 0 ? _hover : self.sel;
-    if (i < 0 || i > 5) return;
-    chain_params *p = self.params();
-    float q = p->eq_q[i] * expf(-(float)e.scrollingDeltaY * (e.hasPreciseScrollingDeltas ? 0.01f : 0.08f));
-    if (p->eq_on[i] < 0.5f) [self set:BandKey(i, @"on") v:1];
-    [self set:BandKey(i, @"q") v:roundf(fminf(fmaxf(q, 0.1f), 10) * 100) / 100];
-    [self pick:i];
+    _mouse = [self convertPoint:e.locationInWindow fromView:nil]; _inside = YES;
+    int h = [self hit:_mouse];
+    if (h < 0 && NSPointInRect(_mouse, _boxRect)) h = -1; else if (h < 0) _boxBand = -1;
+    _hover = h;
+    if (self.grabOn && _mode == 0 && h < 0) {                            // rest the mouse on the spectrum: Spectrum Grab
+        BOOL over = [self overSpectrum:_mouse];
+        [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(grabTimer) object:nil];
+        if (over && !self.grabbing) [self performSelector:@selector(grabTimer) withObject:nil afterDelay:1.5];
+        else if (!over && _grabHover && !_permGrab) [self setGrab:NO];
+    }
     [self setNeedsDisplay:YES];
+}
+- (void)mouseEntered:(NSEvent *)e { (void)e; _inside = YES; }
+- (void)mouseExited:(NSEvent *)e {
+    (void)e; _hover = -1; _inside = NO; _boxBand = -1;
+    [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(grabTimer) object:nil];
+    if (_grabHover && !_permGrab) [self setGrab:NO];
+    [self setNeedsDisplay:YES];
+}
+- (void)keyDown:(NSEvent *)e {
+    NSString *c = e.charactersIgnoringModifiers;
+    unichar k = c.length ? [c characterAtIndex:0] : 0;
+    if ((k == NSDeleteCharacter || k == NSBackspaceCharacter || k == NSDeleteFunctionKey) && _picked.count) { [self deleteBands:_picked]; return; }
+    if (k == 27) { [self pick:-1]; [self setGrab:NO]; return; }
+    if ((k == NSLeftArrowFunctionKey || k == NSRightArrowFunctionKey) && self.sel >= 0) { [self pick:[self neighbour:self.sel dir:k == NSLeftArrowFunctionKey ? -1 : 1]]; return; }
+    if (k == 'a' && (e.modifierFlags & NSEventModifierFlagCommand)) {
+        chain_params *p = [self P]; NSMutableIndexSet *s = [NSMutableIndexSet indexSet];
+        for (int b = 0; p && b < EQ_NODES; b++) if (BandOn(p, b) > 0.5f) [s addIndex:(NSUInteger)b];
+        [self selectSet:s]; return;
+    }
+    [super keyDown:e];
+}
+- (void)scrollWheel:(NSEvent *)e {                                      // wheel: Q; ⌘ gain; ⌥ range; ⌘⌥ gain traded for range; ⇧ fine
+    NSPoint pt = [self convertPoint:e.locationInWindow fromView:nil];
+    float d = (float)e.scrollingDeltaY * (e.hasPreciseScrollingDeltas ? 1 : 8);
+    if (pt.y < self.plot.origin.y) {                                     // over the scale: zoom at the mouse
+        double hz = [self hzOf:pt.x], span = log(_f1 / _f0) * exp(-d * 0.01), frac = log(hz / _f0) / log(_f1 / _f0);
+        double a = hz / exp(frac * span); [self zoomTo:a :a * exp(span)]; return;
+    }
+    int i = _hover >= 0 ? _hover : self.sel;
+    chain_params *p = [self P];
+    if (i < 0 || i >= CHAIN_BANDS || !p) return;
+    NSEventModifierFlags mf = e.modifierFlags;
+    BOOL cmd = (mf & NSEventModifierFlagCommand) != 0, opt = (mf & NSEventModifierFlagOption) != 0;
+    if (mf & NSEventModifierFlagShift) d *= 0.25f;
+    NSIndexSet *s = [self targets:i];
+    for (NSUInteger j = s.firstIndex; j != NSNotFound; j = [s indexGreaterThanIndex:j]) {
+        int b = (int)j; if (b >= CHAIN_BANDS) continue;
+        int ty = BandShape(p, b);
+        float dd = d * 0.05f;
+        if (cmd && opt) { if (chain_can_dyn(ty)) { [self set:BandKey(b, @"db") v:roundf(fmaxf(fminf(p->eq_db[b] + dd, 30), -30) * 10) / 10]; [self set:BandKey(b, @"range") v:roundf(fmaxf(fminf(p->eq_range[b] - dd, 30), -30) * 10) / 10]; } }
+        else if (opt) { if (chain_can_dyn(ty)) { float r0 = p->eq_range[b]; [self set:BandKey(b, @"range") v:roundf(fmaxf(fminf(r0 + dd, 30), -30) * 10) / 10]; if (r0 == 0) [self set:BandKey(b, @"auto") v:1]; } }
+        else if (cmd) { if (chain_has_gain(ty)) [self set:BandKey(b, @"db") v:roundf(fmaxf(fminf(p->eq_db[b] + dd, 30), -30) * 10) / 10]; }
+        else [self set:BandKey(b, @"q") v:roundf(fminf(fmaxf(p->eq_q[b] * expf(-d * 0.01f), 0.025f), 40) * 100) / 100];
+    }
+    if (![_picked containsIndex:(NSUInteger)i]) [self pick:i];
+    if (self.moved) self.moved();
+    if (self.selChanged) self.selChanged(self.sel);
+    [self setNeedsDisplay:YES];
+}
+@end
+
+// The floating panel of the selected band: a dark glass card edged in the band's colour.
+@interface MKBandPop : NSView
+@property int band;
+@property CGFloat pointerX;          // where the dot is, in the card's own coordinates
+@end
+@implementation MKBandPop
+- (BOOL)isFlipped { return YES; }
+- (BOOL)acceptsFirstMouse:(NSEvent *)e { (void)e; return YES; }
+- (void)mouseDown:(NSEvent *)e { (void)e; }                              // a click on the card stays on the card
+- (void)drawRect:(NSRect)d {
+    (void)d;
+    NSRect b = NSInsetRect(self.bounds, 0.5, 0.5); b.origin.y += 6; b.size.height -= 6;   // 6 pt on top for the pointer
+    NSBezierPath *p = [NSBezierPath bezierPathWithRoundedRect:b xRadius:7 yRadius:7];
+    CGFloat px = fmin(fmax(self.pointerX, 16), self.bounds.size.width - 16);
+    NSBezierPath *tip = [NSBezierPath bezierPath];                       // a small pointer up to the band's dot
+    [tip moveToPoint:NSMakePoint(px - 7, b.origin.y + 1)]; [tip lineToPoint:NSMakePoint(px, 0.5)]; [tip lineToPoint:NSMakePoint(px + 7, b.origin.y + 1)]; [tip closePath];
+    [p appendBezierPath:tip];
+    CGContextRef g = NSGraphicsContext.currentContext.CGContext;
+    CGContextSaveGState(g); CGContextSetShadowWithColor(g, CGSizeMake(0, -3), 10, RGB(0, 0.7).CGColor);
+    [[[NSGradient alloc] initWithStartingColor:RGB(0x202224, 0.94) endingColor:RGB(0x141516, 0.94)] drawInBezierPath:p angle:-90];
+    CGContextRestoreGState(g);
+    [[BandColor(self.band) colorWithAlphaComponent:0.55] setStroke]; p.lineWidth = 1; [p stroke];
+    [[BandColor(self.band) colorWithAlphaComponent:0.8] setFill]; FillOver(NSMakeRect(10, b.origin.y, self.bounds.size.width - 20, 2));
 }
 @end
 
@@ -1237,6 +2172,48 @@ static void SegIcon(int kind, NSRect r, NSColor *c) {
 }
 @end
 
+// ---- a value picked from a menu ("Bell ▾"): band shape, slope, stereo placement
+@interface MKPick : NSView
+@property (copy) NSString *key;
+@property (strong) NSArray<NSString *> *titles;
+@property (strong) NSArray<NSNumber *> *values;
+@property BOOL shapes;                        // values are EQ shapes: draw their pictures
+@property (nonatomic) float value;
+@property (copy) BOOL (^offer)(float v);      // which values the menu offers right now (nil: all)
+@property (copy) void (^changed)(NSString *key, float v);
+@end
+@implementation MKPick
+- (BOOL)acceptsFirstMouse:(NSEvent *)e { (void)e; return YES; }
+- (void)setValue:(float)v { if (_value != v) { _value = v; [self setNeedsDisplay:YES]; } }
+- (NSUInteger)cur { NSUInteger k = 0; float bd = 1e9; for (NSUInteger i = 0; i < self.values.count; i++) { float d = fabsf(self.values[i].floatValue - self.value); if (d < bd) { bd = d; k = i; } } return k; }
+- (void)drawRect:(NSRect)r {
+    (void)r;
+    NSRect b = self.bounds;
+    NSBezierPath *slot = [NSBezierPath bezierPathWithRoundedRect:NSInsetRect(b, 0.5, 0.5) xRadius:5 yRadius:5];
+    [[[NSGradient alloc] initWithStartingColor:RGB(0x2e3033, 1) endingColor:RGB(0x1d1f21, 1)] drawInBezierPath:slot angle:-90];
+    [RGB(0x000000, 0.8) setStroke]; slot.lineWidth = 1; [slot stroke];
+    if (!self.titles.count) return;
+    NSUInteger k = [self cur];
+    CGFloat x = 7;
+    if (self.shapes) { ShapeIcon(self.values[k].intValue, NSMakeRect(5, NSMidY(b) - 6, 20, 12), RGB(0xf3dca0, 1)); x = 28; }
+    Text(self.titles[k], NSMakePoint(x, NSMidY(b) - 6), F(9, NSFontWeightBold), kText, 0, 0.3);
+    Text(@"▾", NSMakePoint(b.size.width - 9, NSMidY(b) - 6), F(9, NSFontWeightBold), kDim, 1, 0);
+}
+- (void)mouseDown:(NSEvent *)e {
+    (void)e;
+    NSMenu *m = [NSMenu new];
+    for (NSUInteger i = 0; i < self.titles.count; i++) {
+        float v = self.values[i].floatValue;
+        if (self.offer && !self.offer(v)) continue;
+        NSMenuItem *it = [m addItemWithTitle:self.titles[i] action:@selector(chose:) keyEquivalent:@""];
+        it.target = self; it.tag = (NSInteger)i; it.state = i == [self cur];
+        if (self.shapes) it.image = ShapeImage((int)v);
+    }
+    [m popUpMenuPositioningItem:nil atLocation:NSMakePoint(0, self.bounds.size.height + 2) inView:self];
+}
+- (void)chose:(NSMenuItem *)it { self.value = self.values[(NSUInteger)it.tag].floatValue; if (self.changed) self.changed(self.key, self.value); }
+@end
+
 // ---- a button that acts only while held (solo)
 @interface MKHold : NSView
 @property (copy) NSString *title;
@@ -1262,43 +2239,6 @@ static void SegIcon(int kind, NSRect r, NSColor *c) {
 @end
 
 // ---- tabs of the EQ bands: HP, 1..6, LP; the colour and a dot for "on"
-@interface MKBandTabs : NSView
-@property (copy) chain_params *(^params)(void);
-@property (nonatomic) int sel;
-@property (copy) void (^pick)(int i), (^toggle)(int i);
-@end
-@implementation MKBandTabs
-- (BOOL)isFlipped { return YES; }
-- (BOOL)acceptsFirstMouse:(NSEvent *)e { (void)e; return YES; }
-- (void)setSel:(int)s { _sel = s; [self setNeedsDisplay:YES]; }
-- (int)order:(int)k { return k == 0 ? 6 : k == 7 ? 7 : k - 1; }   // display order: HP, 1..6, LP
-- (NSRect)tab:(int)k { CGFloat w = (self.bounds.size.width - 7 * 6) / 8; return NSMakeRect(round(k * (w + 6)), 0, round(w), self.bounds.size.height - 4); }
-- (void)drawRect:(NSRect)r {
-    (void)r;
-    chain_params *p = self.params ? self.params() : NULL; if (!p) return;
-    for (int k = 0; k < 8; k++) {
-        int i = [self order:k]; NSRect t = [self tab:k];
-        BOOL on = BandOn(p, i) > 0.5f, sel = i == self.sel;
-        NSColor *bc = BandColor(i);
-        NSBezierPath *bp = [NSBezierPath bezierPathWithRoundedRect:NSInsetRect(t, 0.5, 0.5) xRadius:5 yRadius:5];
-        [[[NSGradient alloc] initWithStartingColor:sel ? RGB(0x34373a, 1) : RGB(0x1d1e20, 1) endingColor:sel ? RGB(0x26282b, 1) : RGB(0x151618, 1)] drawInBezierPath:bp angle:-90];
-        [[bc colorWithAlphaComponent:on ? 0.9 : 0.3] setStroke]; bp.lineWidth = sel ? 1.6 : 1; [bp stroke];
-        NSString *lab = i == 6 ? @"HPF" : i == 7 ? @"LPF" : [NSString stringWithFormat:@"%d", i + 1];
-        Text(lab, NSMakePoint(NSMidX(t) + 4, NSMidY(t) - 7), F(i >= 6 ? 9 : 11, NSFontWeightBold), on ? bc : [bc colorWithAlphaComponent:0.45], 1, 0.4);
-        NSRect dot = NSMakeRect(t.origin.x + 7, NSMidY(t) - 3, 6, 6);
-        [(on ? bc : RGB(0x2a2c2e, 1)) setFill]; [[NSBezierPath bezierPathWithOvalInRect:dot] fill];
-        if (sel) { [bc setFill]; FillOver(NSMakeRect(t.origin.x + 8, NSMaxY(t) + 1.5, t.size.width - 16, 2)); }
-    }
-}
-- (void)mouseDown:(NSEvent *)e {
-    NSPoint pt = [self convertPoint:e.locationInWindow fromView:nil];
-    for (int k = 0; k < 8; k++) if (NSPointInRect(pt, [self tab:k])) {
-        int i = [self order:k];
-        if (e.clickCount == 2 && self.toggle) self.toggle(i); else if (self.pick) self.pick(i);
-        return;
-    }
-}
-@end
 
 // ---- compressor transfer curve with the live operating point
 // Compressor display, laid out like the level display of FabFilter Pro-C 2: the last ~4 s scroll from
@@ -1437,12 +2377,15 @@ static BOOL gDemoSignal;                               // tests: snapshots show 
     [RGB(0xffffff, 0.06) setFill]; FillOver(NSMakeRect(box.origin.x, NSMaxY(pl), box.size.width, 1));
     CGFloat ly = NSMaxY(box) - 14, lx = box.origin.x + 2;
     NSArray *legend = @[@[@"IN", RGB(0x5a5d62, 1)], @[@"OUT", RGB(0xf4efe2, 0.9)], @[@"GR", RGB(0xe8574c, 1)]];
+    NSString *grText = on ? [NSString stringWithFormat:@"GR %.1f dB", self.grDb > 0.05f ? -self.grDb : 0.0f] : @"OFF";
+    CGFloat grW = [grText sizeWithAttributes:@{NSFontAttributeName: FM(11, NSFontWeightBold), NSKernAttributeName: @0.5}].width;
+    if (box.size.width - grW - 12 < 112) legend = @[];                    // narrow screen: the GR read-out wins
     for (NSArray *l in legend) {
         [(NSColor *)l[1] setFill]; FillOver(NSMakeRect(lx, ly + 4, 8, 3)); lx += 11;
         Text(l[0], NSMakePoint(lx, ly), F(8.5, NSFontWeightSemibold), kDim, 0, 1);
         lx += [(NSString *)l[0] sizeWithAttributes:@{NSFontAttributeName: F(8.5, NSFontWeightSemibold)}].width + 9;
     }
-    Text(on ? [NSString stringWithFormat:@"GR %.1f dB", self.grDb > 0.05f ? -self.grDb : 0.0f] : @"OFF", NSMakePoint(NSMaxX(box) - 2, ly - 1),
+    Text(grText, NSMakePoint(NSMaxX(box) - 2, ly - 1),
          FM(11, NSFontWeightBold), on && self.grDb > 0.3f ? RGB(0xe8574c, 1) : kFaint, 2, 0.5);
     Text([NSString stringWithFormat:@"%.0f dB · %.1f:1", t, ra], NSMakePoint(ki.origin.x, NSMaxY(ki) - 9), FM(8.5, NSFontWeightMedium), kDim, 0, 0.3);
 }
@@ -2128,9 +3071,16 @@ static void Row(NSArray<NSView *> *views, CGFloat x0, CGFloat x1, CGFloat yTop) 
 @property (strong) MKVU *vu;
 @property (strong) NSMutableArray<MKKnob *> *knobs;
 @property (strong) NSMutableArray<MKLed *> *leds, *bandLeds, *fxTabs;
-@property (strong) MKBandTabs *bandTabs;
+@property (strong) MKBandPop *bandPop;
+@property (copy) NSString *bandPage;
+@property (strong) NSTextField *bandHint;      // the page the band selection was made on
 @property (strong) MKLed *bandPower, *fxPower;
-@property (strong) MKSeg *bandType, *slopeSeg;
+@property (strong) MKPick *bandType, *slopeSeg, *bandPlace;
+@property (strong) MKPush *bandPrev, *bandNext, *bandDel, *anaBtn;
+@property (strong) MKHold *freezeBtn;
+@property (strong) MKLed *bandAuto;
+@property (strong) NSMutableArray<MKPick *> *picks;
+@property BOOL matching;                       // EQ Match is listening
 @property (strong) NSMutableArray<MKSeg *> *segs, *rtaSegs;
 @property (strong) NSArray<MKKnob *> *bandKnobs;
 @property (strong) MKHold *solo;
@@ -2166,8 +3116,9 @@ static void Row(NSArray<NSView *> *views, CGFloat x0, CGFloat x1, CGFloat yTop) 
     chain_file _f;
     int64_t _mtime;
     BOOL _dirty; double _lastFlush, _lastPoll, _lastList;
-    FFTSetup _fft; float _spec[256], _hold[256], _holdT[256]; float _win[4096];
-    float _eqDyn[6];
+    FFTSetup _fft; float _spec[256], _hold[256], _holdT[256];
+    float _eqDyn[MM_BANDS]; float _winN[8192]; int _winLen;
+    float _pre[256], _ext[256], _match[256], _mIn[256], _mRef[256]; int _mN; BOOL _grouping, _direct;
     BOOL _gesture; NSString *_lastKey; double _lastSetT;
 }
 
@@ -2299,7 +3250,7 @@ typedef struct { char target[256]; chain_entry e; } UndoStep;
     return bad == 0;
 }
 - (BOOL)selfTest {
-    int fails = 0;
+    int fails = 0; gSelfTesting = YES;
     #define CHECK(c, msg) do { if (c) printf("ok   %s\n", msg); else { printf("FAIL %s\n", msg); fails++; } } while (0)
     [self pick:@"voice"];
     chain_defaults([self P]); [self.undoStack removeAllObjects]; [self.redoStack removeAllObjects];
@@ -2364,6 +3315,36 @@ typedef struct { char target[256]; chain_entry e; } UndoStep;
             mona_set_routes(beforeR.UTF8String);
             [self pick:@"voice"];
             CHECK(self.toMic.hidden, "no TO MIC on the mic page");
+            {   // EQ in the Pro-Q layout: the band panel follows the selection and shows what the band uses
+                [self selectBand:-1];
+                CHECK(self.bandPop.hidden && !self.bandHint.hidden, "no band selected: the card is away, the hint is there");
+                [self selectBand:2]; [self set:@"eq3.range" value:0]; [self flush]; [self placePop];
+                int vis = 0; for (MKKnob *k in self.bandKnobs) vis += !k.hidden;
+                CHECK(!self.bandPop.hidden && vis == 4, "static band: Freq, Gain, Q, Range");
+                [self set:@"eq3.range" value:-6]; [self flush]; [self placePop];
+                vis = 0; for (MKKnob *k in self.bandKnobs) vis += !k.hidden;
+                CHECK(vis == 7 && self.bandAuto.hidden == NO, "dynamic band: threshold, attack and release appear");
+                [self set:@"eq3.auto" value:1]; [self flush]; [self placePop];
+                vis = 0; for (MKKnob *k in self.bandKnobs) vis += !k.hidden;
+                CHECK(vis == 4, "auto threshold: the threshold, attack and release knobs go away");
+                [self set:@"eq3.auto" value:0]; [self set:@"eq3.type" value:EQ_NOTCH]; [self flush]; [self placePop];
+                vis = 0; for (MKKnob *k in self.bandKnobs) vis += !k.hidden;
+                CHECK(vis == 2 && self.bandAuto.hidden, "notch: frequency and Q only");
+                [self set:@"eq3.type" value:EQ_BELL]; [self flush];
+                [self selectBand:EQ_HP];
+                vis = 0; for (MKKnob *k in self.bandKnobs) vis += !k.hidden;
+                CHECK(vis == 1 && !self.slopeSeg.hidden && self.bandType.hidden, "high-pass: frequency and slope only");
+                CHECK(self.bandPop.frame.origin.y >= NSMaxY(self.eq.frame) && NSMaxY(self.bandPop.frame) <= self.eqPanel.bounds.size.height
+                      && self.bandPop.frame.origin.x >= self.eq.frame.origin.x - 0.5 && NSMaxX(self.bandPop.frame) <= NSMaxX(self.eq.frame) + 0.5,
+                      "band card sits under the display, inside the module");
+                float r0 = self.eq.range; self.eq.range = 6;
+                [self set:@"eq3.db" value:12]; [self set:@"eq3.on" value:1]; [self flush];
+                CHECK([self.eq shownRange:[self P]] >= 12, "display range opens up for a band past it");
+                self.eq.range = r0;
+                [self set:@"eq3.range" value:0]; [self set:@"eq3.db" value:0]; [self set:@"eq3.on" value:0]; [self flush];
+                [self selectBand:-1];
+                fails += [self eqSelfTest];
+            }
             [self.transfer demoFill];
             int h0 = self.transfer.historyCount;
             for (int i = 0; i < 4; i++) { [self.transfer feedIn:-120 out:-120 gr:0 live:NO]; usleep(20000); }
@@ -2415,6 +3396,161 @@ typedef struct { char target[256]; chain_entry e; } UndoStep;
     return fails == 0;
     #undef CHECK
 }
+// Pro-Q style EQ: creating, shapes by position, 24 bands, text entry, several bands at once, zoom, grab, match.
+- (int)eqSelfTest {
+    __block int fails = 0;
+    #define ECHECK(c, ...) do { if (c) printf("ok   "); else { printf("FAIL "); fails++; } printf(__VA_ARGS__); printf("\n"); } while (0)
+    MKEQ *q = self.eq; NSRect pl = q.plot;
+    [self defaults:@[@"eq", @"hpf.", @"lpf."]]; [self flush];
+    NSPoint mid = NSMakePoint(NSMidX(pl), [q yOf:4]);
+    int b = [q createAt:NSMakePoint(pl.origin.x + 3, NSMidY(pl)) dynamic:NO]; [self flush];
+    ECHECK(b >= 0 && BandShape([self P], b) == EQ_LOWCUT, "double-click at the far left makes a low cut");
+    int b2 = [q createAt:NSMakePoint(NSMaxX(pl) - 3, NSMidY(pl)) dynamic:NO];
+    int b3 = [q createAt:NSMakePoint(NSMidX(pl), pl.origin.y + 4) dynamic:NO];
+    int b4 = [q createAt:mid dynamic:NO];
+    int b5 = [q createAt:NSMakePoint(NSMidX(pl) + 40, [q yOf:-5]) dynamic:YES]; [self flush];
+    chain_params *p = [self P];
+    ECHECK(b2 >= 0 && b3 >= 0 && b4 >= 0 && BandShape(p, b2) == EQ_HIGHCUT && BandShape(p, b3) == EQ_NOTCH && BandShape(p, b4) == EQ_BELL && fabsf(p->eq_db[b4] - 4) < 0.3f,
+          "far right = high cut, far low = notch, elsewhere a bell at the mouse's gain (%.1f dB)", b4 >= 0 ? p->eq_db[b4] : 0);
+    ECHECK(b5 >= 0 && p->eq_db[b5] == 0 && fabsf(p->eq_range[b5] + 5) < 0.4f && p->eq_auto[b5] == 1, "⌥ while creating: a dynamic band (range %.1f, auto threshold)", b5 >= 0 ? p->eq_range[b5] : 0);
+    int made = 5; while ([q createAt:NSMakePoint(NSMidX(pl) - 60 + made * 3, NSMidY(pl)) dynamic:NO] >= 0) made++;
+    ECHECK(made == CHAIN_BANDS, "24 bands, then no more (%d)", made);
+    [self undo:nil]; [self flush];
+    ECHECK([self P]->eq_on[CHAIN_BANDS - 1] == 0 && [self P]->eq_on[CHAIN_BANDS - 2] == 1, "creating a band is one undo step");
+    [q deleteBands:[NSIndexSet indexSetWithIndexesInRange:NSMakeRange(5, CHAIN_BANDS - 5)]]; [self flush];
+    p = [self P];
+    int on = 0; for (int i = 0; i < CHAIN_BANDS; i++) on += p->eq_on[i] > 0.5f;
+    ECHECK(on == 5 && p->eq_db[10] == 0 && p->eq_type[10] == EQ_BELL && q.sel < 0, "deleting bands: they go back to free (%d left)", on);
+    // text entry
+    [q enter:@"A4" field:0 band:b4]; ECHECK(fabsf([self P]->eq_hz[b4] - 440) < 0.5f, "text entry: A4 = 440 Hz");
+    [q enter:@"2k" field:0 band:b4]; ECHECK(fabsf([self P]->eq_hz[b4] - 2000) < 0.5f, "text entry: 2k = 2000 Hz");
+    [q enter:@"C#2+13" field:0 band:b4]; ECHECK(fabsf([self P]->eq_hz[b4] - 69.82f) < 0.2f, "text entry: C#2+13 = %.2f Hz", [self P]->eq_hz[b4]);
+    [q enter:@"2x" field:1 band:b4]; ECHECK(fabsf([self P]->eq_db[b4] - 6.02f) < 0.05f, "text entry: 2x = +6 dB");
+    [q enter:@"-3,5" field:1 band:b4]; ECHECK(fabsf([self P]->eq_db[b4] + 3.5f) < 0.01f, "text entry: -3,5 dB");
+    [q enter:@"4" field:2 band:b4]; ECHECK(fabsf([self P]->eq_q[b4] - 4) < 0.01f, "text entry: Q 4");
+    ECHECK([NoteName(440) isEqual:@"A4"] && [NoteName(445) isEqual:@"A4+20"] && fabs(QuantNote(445) - 440) < 0.01, "notes: A4, A4+20, quantised back to 440 Hz");
+    // several bands: a card control moves all of them (gain by the same step, frequency in proportion)
+    [self flush]; p = [self P];
+    float d0 = p->eq_db[b5], h0 = p->eq_hz[b5], hb = p->eq_hz[b4];
+    [q selectSet:[NSIndexSet indexSetWithIndexesInRange:NSMakeRange(0, 0)]];
+    NSMutableIndexSet *two = [NSMutableIndexSet indexSetWithIndex:(NSUInteger)b4]; [two addIndex:(NSUInteger)b5];
+    [q selectSet:two];
+    int lead = q.sel, other = lead == b4 ? b5 : b4;
+    float lo = [self P]->eq_db[other], lh = [self P]->eq_hz[other];
+    [self set:BandKey(lead, @"db") value:[self P]->eq_db[lead] + 2];
+    [self set:BandKey(lead, @"hz") value:[self P]->eq_hz[lead] * 2]; [self flush];
+    ECHECK(fabsf([self P]->eq_db[other] - (lo + 2)) < 0.05f && fabsf([self P]->eq_hz[other] / lh - 2) < 0.02f, "two bands selected: the card moves both");
+    (void)d0; (void)h0; (void)hb;
+    [q selectSet:[NSIndexSet indexSet]];
+    // the mouse, as real events: drag a dot, ⌥ keeps one axis, a rectangle picks two, both move together
+    NSEvent *(^ev)(NSEventType, NSPoint, NSEventModifierFlags, NSInteger) = ^NSEvent *(NSEventType t, NSPoint v, NSEventModifierFlags m, NSInteger n) {
+        return [NSEvent mouseEventWithType:t location:[q convertPoint:v toView:nil] modifierFlags:m timestamp:0 windowNumber:q.window.windowNumber context:nil eventNumber:0 clickCount:n pressure:1];
+    };
+    void (^drag)(NSPoint, NSPoint, NSEventModifierFlags) = ^(NSPoint a, NSPoint z, NSEventModifierFlags m) {
+        [q mouseDown:ev(NSEventTypeLeftMouseDown, a, m, 1)];
+        for (int i = 1; i <= 8; i++) [q mouseDragged:ev(NSEventTypeLeftMouseDragged, NSMakePoint(a.x + (z.x - a.x) * i / 8, a.y + (z.y - a.y) * i / 8), m, 1)];
+        [q mouseUp:ev(NSEventTypeLeftMouseUp, z, m, 1)];
+    };
+    [q zoomTo:EQ_F0 :EQ_F1]; [self flush];
+    p = [self P]; [self set:BandKey(b4, @"hz") value:1000]; [self set:BandKey(b4, @"db") value:0]; [self flush];
+    NSPoint n4 = [q node:b4 p:[self P]];
+    drag(n4, NSMakePoint(n4.x + 40, n4.y + 30), 0); [self flush];
+    ECHECK([self P]->eq_hz[b4] > 1150 && [self P]->eq_db[b4] > 1, "mouse: dragging a dot moves frequency and gain (%.0f Hz, %+.1f dB)", [self P]->eq_hz[b4], [self P]->eq_db[b4]);
+    float hz1 = [self P]->eq_hz[b4], db1 = [self P]->eq_db[b4];
+    n4 = [q node:b4 p:[self P]];
+    drag(n4, NSMakePoint(n4.x + 60, n4.y + 12), NSEventModifierFlagOption); [self flush];
+    ECHECK([self P]->eq_hz[b4] > hz1 * 1.1f && fabsf([self P]->eq_db[b4] - db1) < 0.05f, "mouse: ⌥-drag keeps to one direction");
+    hz1 = [self P]->eq_hz[b4]; float q1 = [self P]->eq_q[b4];
+    n4 = [q node:b4 p:[self P]];
+    drag(n4, NSMakePoint(n4.x, n4.y + 40), NSEventModifierFlagCommand); [self flush];
+    ECHECK([self P]->eq_q[b4] > q1 * 1.3f && fabsf([self P]->eq_db[b4] - db1) < 0.05f, "mouse: ⌘-drag up narrows the band (Q %.2f → %.2f)", q1, [self P]->eq_q[b4]);
+    NSPoint n5 = [q node:b5 p:[self P]]; n4 = [q node:b4 p:[self P]];
+    NSPoint ra = NSMakePoint(fmin(n4.x, n5.x) - 15, fmin(n4.y, n5.y) - 15), rb = NSMakePoint(fmax(n4.x, n5.x) + 15, fmax(n4.y, n5.y) + 15);
+    BOOL clear = YES; for (int i = 0; i < EQ_NODES; i++) if (i != b4 && i != b5 && BandOn([self P], i) > 0.5f && NSPointInRect([q node:i p:[self P]], NSMakeRect(ra.x, ra.y, rb.x - ra.x, rb.y - ra.y))) clear = NO;
+    if (clear) {
+        drag(ra, rb, 0);
+        ECHECK(q.picked.count == 2 && [q.picked containsIndex:(NSUInteger)b4] && [q.picked containsIndex:(NSUInteger)b5], "mouse: a rectangle selects the two bands in it");
+        float h4 = [self P]->eq_hz[b4], h5 = [self P]->eq_hz[b5];
+        n4 = [q node:b4 p:[self P]];
+        drag(n4, NSMakePoint(n4.x - 30, n4.y), 0); [self flush];
+        ECHECK([self P]->eq_hz[b4] < h4 && fabsf([self P]->eq_hz[b5] / h5 - [self P]->eq_hz[b4] / h4) < 0.02f, "mouse: dragging one of them moves both");
+    } else ECHECK(NO, "mouse: room for the selection rectangle");
+    [q mouseDown:ev(NSEventTypeLeftMouseDown, NSMakePoint(NSMidX(pl), NSMaxY(pl) - 5), 0, 1)]; [q mouseUp:ev(NSEventTypeLeftMouseUp, NSMakePoint(NSMidX(pl), NSMaxY(pl) - 5), 0, 1)];
+    ECHECK(q.sel < 0 && q.picked.count == 0, "mouse: a click on the background puts the selection away");
+    n4 = [q node:b4 p:[self P]];
+    [q mouseDown:ev(NSEventTypeLeftMouseDown, n4, NSEventModifierFlagOption, 1)]; [q mouseUp:ev(NSEventTypeLeftMouseUp, n4, NSEventModifierFlagOption, 1)]; [self flush];
+    ECHECK([self P]->eq_act[b4] < 0.5f && [self P]->eq_on[b4] > 0.5f, "mouse: ⌥-click bypasses a band");
+    [q mouseDown:ev(NSEventTypeLeftMouseDown, n4, NSEventModifierFlagOption, 1)]; [q mouseUp:ev(NSEventTypeLeftMouseUp, n4, NSEventModifierFlagOption, 1)]; [self flush];
+    [q mouseDown:ev(NSEventTypeLeftMouseDown, n4, 0, 1)]; [q mouseUp:ev(NSEventTypeLeftMouseUp, n4, 0, 1)];
+    n5 = [q node:b5 p:[self P]];
+    [q mouseDown:ev(NSEventTypeLeftMouseDown, n5, NSEventModifierFlagCommand, 1)]; [q mouseUp:ev(NSEventTypeLeftMouseUp, n5, NSEventModifierFlagCommand, 1)];
+    ECHECK([self P]->eq_act[b4] > 0.5f && q.picked.count == 2, "mouse: ⌥-click again brings it back; ⌘-click adds a band to the selection");
+    [q mouseDown:ev(NSEventTypeLeftMouseDown, NSMakePoint(NSMidX(pl), NSMaxY(pl) - 5), 0, 1)]; [q mouseUp:ev(NSEventTypeLeftMouseUp, NSMakePoint(NSMidX(pl), NSMaxY(pl) - 5), 0, 1)];
+    // a new band by dragging the yellow curve, and with ⌘-click
+    on = 0; for (int i = 0; i < CHAIN_BANDS; i++) on += [self P]->eq_on[i] > 0.5f;
+    double cx = 20 * pow(1000, 0.25), cy = [q yOf:[q curveAt:cx]];
+    NSPoint cp = NSMakePoint([q xOf:cx], cy);
+    drag(cp, NSMakePoint(cp.x, cp.y - 25), 0); [self flush];
+    int on2 = 0; for (int i = 0; i < CHAIN_BANDS; i++) on2 += [self P]->eq_on[i] > 0.5f;
+    ECHECK(on2 == on + 1 && q.sel >= 0 && [self P]->eq_db[q.sel] < -1, "mouse: dragging the yellow curve down makes a cut there (%+.1f dB)", q.sel >= 0 ? [self P]->eq_db[q.sel] : 0);
+    NSPoint cc = NSMakePoint([q xOf:5000], [q yOf:-6]);
+    [q mouseDown:ev(NSEventTypeLeftMouseDown, cc, NSEventModifierFlagCommand, 1)]; [q mouseUp:ev(NSEventTypeLeftMouseUp, cc, NSEventModifierFlagCommand, 1)]; [self flush];
+    ECHECK(q.sel >= 0 && fabsf([self P]->eq_hz[q.sel] - 5000) < 150, "mouse: ⌘-click makes a band");
+    // the value display's buttons: bypass, then delete
+    int vb = q.sel; NSPoint vp = [q node:vb p:[self P]];
+    [q mouseMoved:ev(NSEventTypeMouseMoved, vp, 0, 0)]; [q display];
+    NSRect bb = [q boxButton:0];
+    if (!NSIsEmptyRect(bb)) {
+        NSPoint bp = NSMakePoint(NSMidX(bb), NSMidY(bb));
+        [q mouseMoved:ev(NSEventTypeMouseMoved, bp, 0, 0)]; [q display];
+        [q mouseDown:ev(NSEventTypeLeftMouseDown, bp, 0, 1)]; [q mouseUp:ev(NSEventTypeLeftMouseUp, bp, 0, 1)]; [self flush];
+        ECHECK([self P]->eq_act[vb] < 0.5f && [self P]->eq_on[vb] > 0.5f, "value display: the lamp bypasses the band (it stays on the display)");
+        [q display]; NSRect db2 = [q boxButton:3];
+        NSPoint dp = NSMakePoint(NSMidX(db2), NSMidY(db2));
+        [q mouseDown:ev(NSEventTypeLeftMouseDown, dp, 0, 1)]; [q mouseUp:ev(NSEventTypeLeftMouseUp, dp, 0, 1)]; [self flush];
+        ECHECK([self P]->eq_on[vb] < 0.5f && [self P]->eq_hz[vb] == KeyInfo(BandKey(vb, @"hz"))->def, "value display: × deletes the band");
+    } else ECHECK(NO, "value display shows up next to the dot under the mouse");
+    [q mouseExited:ev(NSEventTypeMouseMoved, NSZeroPoint, 0, 0)];
+    // zoom by dragging the frequency scale up
+    NSPoint sp = NSMakePoint([q xOf:1000], pl.origin.y - 8);
+    drag(sp, NSMakePoint(sp.x, sp.y - 60), 0);
+    ECHECK(q.zoomHi / q.zoomLo < EQ_F1 / EQ_F0 * 0.5 && fabs([q xOf:1000] - sp.x) < 3, "mouse: dragging the scale zooms in at the clicked frequency (%.0f – %.0f Hz)", q.zoomLo, q.zoomHi);
+    [q mouseDown:ev(NSEventTypeLeftMouseDown, sp, 0, 2)]; [q mouseUp:ev(NSEventTypeLeftMouseUp, sp, 0, 2)];
+    ECHECK(fabs(q.zoomLo - EQ_F0) < 0.01, "mouse: double-click on the scale zooms back out");
+    // zoom
+    [q zoomTo:100 :1000];
+    ECHECK(fabs([q xOf:100] - pl.origin.x) < 1 && fabs([q xOf:1000] - NSMaxX(pl)) < 1, "zoom: 100 Hz – 1 kHz fills the display");
+    [q zoomTo:2 :100]; ECHECK(fabs(q.zoomLo - EQ_F0) < 0.01 && q.zoomHi > 90, "zoom stays inside 5 Hz – 30 kHz");
+    [q resetZoom]; ECHECK(fabs(q.zoomLo - EQ_F0) < 0.01 && fabs(q.zoomHi - EQ_F1) < 1, "zoom: back to the whole range");
+    // Spectrum Grab: a clear peak becomes a bell
+    BOOL ss = q.showSpec; q.showSpec = YES;
+    for (int i = 0; i < 256; i++) _spec[i] = -60 - 0.05f * i;
+    for (int i = 126; i <= 130; i++) _spec[i] = -30 - 3 * abs(i - 128);
+    NSArray *pk = [q peaks];
+    ECHECK(pk.count && abs([pk[0] intValue] - 128) <= 1, "Spectrum Grab finds the peak (bin %d)", pk.count ? [pk[0] intValue] : -1);
+    int gb = pk.count ? [q grabPeak:[pk[0] intValue]] : -1; [self flush];
+    double ghz = 20 * pow(1000, 128.5 / 256);
+    ECHECK(gb >= 0 && BandShape([self P], gb) == EQ_BELL && fabs([self P]->eq_hz[gb] / ghz - 1) < 0.05 && [self P]->eq_q[gb] > 2, "grabbed peak: a narrow bell at %.0f Hz (Q %.1f)", gb >= 0 ? [self P]->eq_hz[gb] : 0, gb >= 0 ? [self P]->eq_q[gb] : 0);
+    q.showSpec = ss;
+    // EQ Match: a 6 dB bump at ~630 Hz in the difference gets a bell there
+    for (int i = 0; i < 256; i++) _match[i] = 6 * expf(-powf((i - 100) / 6.0f, 2));
+    _mN = 40; NSMenuItem *mi = [NSMenuItem new]; mi.tag = 4;
+    [self defaults:@[@"eq"]];
+    [self matchApply:mi]; [self flush];
+    p = [self P]; int mb = -1; for (int i = 0; i < CHAIN_BANDS; i++) if (p->eq_on[i] > 0.5f) { mb = i; break; }
+    double mhz = 20 * pow(1000, 100.5 / 256);
+    ECHECK(mb >= 0 && fabs(p->eq_hz[mb] / mhz - 1) < 0.1 && p->eq_db[mb] > 4, "EQ Match: a bell at %.0f Hz, %+.1f dB", mb >= 0 ? p->eq_hz[mb] : 0, mb >= 0 ? p->eq_db[mb] : 0);
+    _mN = 0;
+    // analyser settings
+    NSUserDefaults *d = [NSUserDefaults standardUserDefaults]; NSInteger r0 = [d integerForKey:@"eqRTA"];
+    [d setInteger:3 forKey:@"eqRTA"]; [self applyRTA];
+    ECHECK(q.showSpec && q.showPre, "analyser: pre and post together");
+    [d setInteger:r0 forKey:@"eqRTA"]; [self applyRTA];
+    [self defaults:@[@"eq", @"hpf.", @"lpf."]]; [self flush];
+    [self selectBand:-1];
+    #undef ECHECK
+    return fails;
+}
 - (void)undo:(id)s { (void)s; if (!self.undoStack.count) { NSBeep(); return; } NSData *d = self.undoStack.lastObject; [self.undoStack removeLastObject]; [self restore:d pushTo:self.redoStack]; }
 - (void)redo:(id)s { (void)s; if (!self.redoStack.count) { NSBeep(); return; } NSData *d = self.redoStack.lastObject; [self.redoStack removeLastObject]; [self restore:d pushTo:self.undoStack]; }
 - (void)updateHistoryButtons {
@@ -2422,20 +3558,37 @@ typedef struct { char target[256]; chain_entry e; } UndoStep;
     self.undoBtn.toolTip = [NSString stringWithFormat:@"Отменить (⌘Z) · шагов: %lu", (unsigned long)self.undoStack.count];
     self.redoBtn.toolTip = [NSString stringWithFormat:@"Повторить (⇧⌘Z) · шагов: %lu", (unsigned long)self.redoStack.count];
 }
+static BOOL gSelfTesting;
 // One drag of a knob or an EQ point is one step; so is a burst of wheel turns on the same control.
 - (void)noteEdit:(NSString *)key {
-    if ([key isEqual:@"eq.solo"]) return;
+    if ([key isEqual:@"eq.solo"] || _grouping) return;
     double now = CACurrentMediaTime();
-    BOOL mouse = NSEvent.pressedMouseButtons != 0;
+    BOOL mouse = !gSelfTesting && NSEvent.pressedMouseButtons != 0;      // the selftest must not depend on the real mouse
     BOOL same = (mouse && _gesture) || (!mouse && [key isEqual:_lastKey] && now - _lastSetT < 0.6);
     if (!same) [self record];
     _gesture = mouse; _lastKey = key; _lastSetT = now;
 }
 
+- (void)setDirect:(NSString *)key value:(float)v { BOOL g = _direct; _direct = YES; [self set:key value:v]; _direct = g; }
 - (void)set:(NSString *)key value:(float)v {
     if (IsUIKey(key)) { [self setUI:key value:v]; return; }
     [self noteEdit:key];
-    chain_set([self P], key.UTF8String, v);
+    chain_params *p = [self P];
+    if (!_grouping && !_direct && self.eq.picked.count > 1 && self.eq.sel >= 0 && [key hasPrefix:BandKey(self.eq.sel, @"")]) {   // a card control moves every selected band
+        NSString *field = [key substringFromIndex:BandKey(self.eq.sel, @"").length];
+        float old = chain_get(p, key.UTF8String);
+        NSIndexSet *s = self.eq.picked;
+        for (NSUInteger i = s.firstIndex; i != NSNotFound; i = [s indexGreaterThanIndex:i]) {
+            if ((int)i == self.eq.sel) continue;
+            NSString *k2 = BandKey((int)i, field); const chain_key *ki = KeyInfo(k2); if (!ki) continue;
+            float o2 = chain_get(p, k2.UTF8String), v2 = v;
+            if ([field isEqual:@"hz"] || [field isEqual:@"q"]) v2 = old > 0 ? o2 * v / old : v;            // in proportion
+            else if ([field isEqual:@"db"] || [field isEqual:@"range"] || [field isEqual:@"thr"]) v2 = o2 + (v - old);   // by the same step
+            if ([field isEqual:@"type"] && (int)i >= CHAIN_BANDS) continue;
+            chain_set(p, k2.UTF8String, v2);
+        }
+    }
+    chain_set(p, key.UTF8String, v);
     _dirty = YES;
     if (CACurrentMediaTime() - _lastFlush > 0.03) [self flush];
     [self sync];
@@ -2495,7 +3648,7 @@ static NSString *KnobHelp(NSString *key) {
 - (id)screen:(MKScreen *)s in:(NSView *)v {
     __weak MonaSettings *w = self;
     s.params = ^chain_params *{ return [w P]; };
-    s.changed = ^(NSString *key, float val) { [w set:key value:val]; };
+    s.changed = ^(NSString *key, float val) { [w setDirect:key value:val]; };   // a display sets each band itself
     [v addSubview:s];
     return s;
 }
@@ -2588,51 +3741,80 @@ static NSString *KnobHelp(NSString *key) {
     // EQ
     self.eqPanel = [self panel:@"Equalizer" sub:nil power:nil];
     self.eq = [self screen:[MKEQ new] in:self.eqPanel];
-    self.eq.dyn = _eqDyn; self.eq.hold = _hold;
+    self.eq.dyn = _eqDyn; self.eq.hold = _hold; self.eq.pre = _pre; self.eq.ext = _ext;
     self.eq.selChanged = ^(int i) { [w selectBand:i]; };
-    self.segs = [NSMutableArray array]; self.rtaSegs = [NSMutableArray array];
-    // analyser options (window settings, not part of the sound)
-    self.rtaLabel = [NSTextField labelWithString:@"ANALYSER"];
-    self.rtaLabel.font = F(9, NSFontWeightBold); self.rtaLabel.textColor = kDim; [self.eqPanel addSubview:self.rtaLabel];
-    NSArray *rta = @[@[@"eqRTA", @[@"post", @"pre", @"off"]],
-                     @[@"eqResp", @[@"peak", @"avg"]],
-                     @[@"eqSpeed", @[@"fast", @"slow"]],
-                     @[@"eqHold", @[@"no hold", @"hold"]]];
-    for (NSArray *o in rta) {
-        NSMutableArray *vals = [NSMutableArray array]; for (NSUInteger i = 0; i < [o[1] count]; i++) [vals addObject:@(i)];
-        NSMutableArray *ups = [NSMutableArray array]; for (NSString *t in o[1]) [ups addObject:Silk(t)];
-        MKSeg *sg = [[MKSeg alloc] initKey:o[0] titles:ups values:vals];
-        sg.value = (float)[[NSUserDefaults standardUserDefaults] integerForKey:o[0]];
-        sg.changed = ^(NSString *k, float v) { [[NSUserDefaults standardUserDefaults] setInteger:(NSInteger)v forKey:k]; [w applyRTA]; };
-        [self.eqPanel addSubview:sg]; [self.rtaSegs addObject:sg];
+    self.eq.moved = ^{ [w placePop]; };
+    self.eq.group = ^(void (^b)(void)) { [w grouped:b]; };
+    self.eq.solo = ^(int band, BOOL on) { [w soloBand:band on:on]; };
+    self.eq.anaMenu = ^(NSMenu *m) { [w analyserItems:m]; };
+    {
+        NSUserDefaults *d = [NSUserDefaults standardUserDefaults];
+        float rg = [d floatForKey:@"eqRange"];
+        self.eq.range = rg >= 18 ? 30 : rg > 0 ? rg : 12;                // the old ±18 is ±30 now
+        self.eq.rangeChanged = ^(float r) { [[NSUserDefaults standardUserDefaults] setFloat:r forKey:@"eqRange"]; };
+        self.eq.piano = [d boolForKey:@"eqPiano"];
+        self.eq.pianoChanged = ^(BOOL on) { [[NSUserDefaults standardUserDefaults] setBool:on forKey:@"eqPiano"]; };
     }
-    // band tabs and the strip of the selected band
-    self.bandTabs = [MKBandTabs new];
-    self.bandTabs.params = ^chain_params *{ return [w P]; };
-    self.bandTabs.pick = ^(int i) { [w selectBand:i]; };
-    self.bandTabs.toggle = ^(int i) { [w set:BandKey(i, @"on") value:BandOn([w P], i) > 0.5f ? 0 : 1]; };
-    [self.eqPanel addSubview:self.bandTabs];
-    self.bandPower = [self led:@"eq2.on" title:@"Band 2" in:self.eqPanel]; self.bandPower.stateText = YES;
-    self.bandType = [[MKSeg alloc] initKey:@"eq2.type" titles:@[@"", @"", @""] values:@[@(EQ_LOWSHELF), @(EQ_BELL), @(EQ_HIGHSHELF)]];
-    self.bandType.icons = @[@1, @2, @3]; [self.bandType setFrameSize:NSMakeSize(102, 22)];
-    self.slopeSeg = [[MKSeg alloc] initKey:@"hpf.slope" titles:@[@"12", @"24", @"48"] values:@[@12, @24, @48]]; [self.slopeSeg setFrameSize:NSMakeSize(102, 22)];
-    for (MKSeg *sg in @[self.bandType, self.slopeSeg]) {
-        sg.changed = ^(NSString *k, float v) { [w set:k value:v]; };
-        [self.eqPanel addSubview:sg]; [self.segs addObject:sg];
+    self.eq.toolTip = SS(@"Двойной клик или ⌘-клик — новая полоса (⌥ — динамическая) · тяни жёлтую кривую — новая полоса · тяни точки (⇧ точнее, ⌥ по одной оси, ⌘ вверх-вниз = Q) · рамкой, ⌘- и ⇧-кликом — несколько полос · колесо Q, ⌘ усиление, ⌥ диапазон, ⌘⌥ обмен · ⌥-клик обход, ⌘⌥-клик форма, ⌥⇧-клик крутизна · двойной клик по точке — ввод чисел · тяни шкалу частот — масштаб · правый клик — меню",
+                         @"Double-click or ⌘-click = new band (⌥ = dynamic) · drag the yellow curve = new band · drag dots (⇧ fine, ⌥ one axis, ⌘ vertical = Q) · rectangle, ⌘- and ⇧-click = several bands · wheel Q, ⌘ gain, ⌥ range, ⌘⌥ trade · ⌥-click bypass, ⌘⌥-click shape, ⌥⇧-click slope · double-click a dot = type values · drag the frequency scale = zoom · right-click = menu");
+    self.bandPop = [MKBandPop new]; self.bandPop.hidden = YES; [self.eqPanel addSubview:self.bandPop];
+    self.bandHint = [NSTextField labelWithString:SS(@"Выбери точку на кривой · двойной клик по пустому месту — новая полоса", @"Pick a dot on the curve · double-click the background for a new band")];
+    self.bandHint.font = F(10, NSFontWeightRegular); self.bandHint.textColor = kFaint; self.bandHint.alignment = NSTextAlignmentCenter;
+    self.bandHint.lineBreakMode = NSLineBreakByTruncatingTail; [self.eqPanel addSubview:self.bandHint];
+    self.segs = [NSMutableArray array]; self.rtaSegs = [NSMutableArray array]; self.picks = [NSMutableArray array];
+    // analyser: one button with its settings (as Pro-Q's bottom bar), and Freeze while held
+    self.anaBtn = [[MKPush alloc] initWithLabel:@"ANALYSER ▾"];
+    self.anaBtn.pressed = ^{ NSMenu *m = [NSMenu new]; [w analyserItems:m]; [m popUpMenuPositioningItem:nil atLocation:NSMakePoint(0, w.anaBtn.bounds.size.height + 2) inView:w.anaBtn]; };
+    [self.eqPanel addSubview:self.anaBtn];
+    self.freezeBtn = [MKHold new]; self.freezeBtn.title = @"FREEZE"; [self.freezeBtn setFrameSize:NSMakeSize(58, 18)];
+    self.freezeBtn.toolTip = SS(@"Пока держишь — спектр стоит на месте", @"Hold to freeze the spectrum");
+    self.freezeBtn.began = ^{ w.eq.freeze = YES; }; self.freezeBtn.ended = ^{ w.eq.freeze = NO; };
+    [self.eqPanel addSubview:self.freezeBtn];
+    // the band card under the display
+    self.bandPower = [self led:@"eq2.on" title:@"Band 2" in:self.bandPop]; self.bandPower.stateText = YES;
+    NSMutableArray *sn = [NSMutableArray array], *sv = [NSMutableArray array];
+    for (int k = 0; k < EQ_TYPES; k++) { [sn addObject:ShapeName(kShapeOrder[k])]; [sv addObject:@(kShapeOrder[k])]; }
+    self.bandType = [MKPick new]; self.bandType.titles = sn; self.bandType.values = sv; self.bandType.shapes = YES; self.bandType.key = @"eq2.type";
+    [self.bandType setFrameSize:NSMakeSize(104, 22)];
+    NSMutableArray *ln = [NSMutableArray array], *lv = [NSMutableArray array];
+    for (int k = 0; k < N_SLOPES; k++) { [ln addObject:kSlopes[k] >= EQ_BRICKWALL ? SS(@"Стена", @"Wall") : [NSString stringWithFormat:@"%g dB", kSlopes[k]]]; [lv addObject:@(kSlopes[k])]; }
+    self.slopeSeg = [MKPick new]; self.slopeSeg.titles = ln; self.slopeSeg.values = lv; self.slopeSeg.key = @"eq2.slope";
+    [self.slopeSeg setFrameSize:NSMakeSize(58, 22)];
+    self.slopeSeg.offer = ^BOOL(float v) {                                // brickwall only for cuts
+        int i = w.eq.sel; chain_params *p = [w P];
+        if (v < EQ_BRICKWALL || !p || i < 0) return YES;
+        int t = BandShape(p, i); return t == EQ_LOWCUT || t == EQ_HIGHCUT;
+    };
+    self.bandPlace = [MKPick new]; self.bandPlace.titles = @[@"L+R", @"L", @"R", @"M", @"S"];
+    self.bandPlace.values = @[@(EQ_STEREO), @(EQ_LEFT), @(EQ_RIGHT), @(EQ_MID), @(EQ_SIDE)]; self.bandPlace.key = @"eq2.place";
+    [self.bandPlace setFrameSize:NSMakeSize(50, 22)];
+    for (MKPick *pk in @[self.bandType, self.slopeSeg, self.bandPlace]) {
+        pk.changed = ^(NSString *k, float v) { [w set:k value:v]; [w selectBand:w.eq.sel]; };
+        [self.bandPop addSubview:pk]; [self.picks addObject:pk];
     }
-    self.bandType.toolTip = SS(@"Тип полосы: полка снизу · колокол · полка сверху", @"Band type: low shelf · bell · high shelf");
-    self.slopeSeg.toolTip = SS(@"Крутизна среза, дБ на октаву", @"Slope, dB per octave");
-    self.solo = [MKHold new]; self.solo.title = @"SOLO"; [self.solo setFrameSize:NSMakeSize(102, 22)];
-    self.solo.toolTip = SS(@"Пока держишь — слышно только эту полосу", @"Hold to hear only this band");
+    self.bandType.toolTip = SS(@"Форма полосы", @"Band shape");
+    self.slopeSeg.toolTip = SS(@"Крутизна, дБ на октаву (у всех форм; «стена» — только у срезов)", @"Slope, dB per octave (every shape; brickwall for cuts)");
+    self.bandPlace.toolTip = SS(@"На какие каналы действует полоса: оба, левый, правый, середина (M), бока (S)", @"Which channels the band works on: both, left, right, mid, side");
+    self.solo = [MKHold new]; self.solo.title = @"SOLO"; [self.solo setFrameSize:NSMakeSize(42, 22)];
+    self.solo.toolTip = SS(@"Пока держишь — слышно только эту полосу (у среза — то, что он убирает)", @"Hold to hear only this band (for a cut: what it removes)");
     self.solo.began = ^{ [w soloOn:YES]; }; self.solo.ended = ^{ [w soloOn:NO]; };
-    [self.eqPanel addSubview:self.solo];
-    self.bandKnobs = @[[self knob:@"eq2.hz" title:@"Freq" unit:U_HZ dia:32 in:self.eqPanel],
-                       [self knob:@"eq2.q" title:@"Q" unit:U_Q dia:32 in:self.eqPanel],
-                       [self knob:@"eq2.db" title:@"Gain" unit:U_DB dia:32 in:self.eqPanel],
-                       [self knob:@"eq2.range" title:@"Range" unit:U_DB dia:32 in:self.eqPanel],
-                       [self knob:@"eq2.thr" title:@"Threshold" unit:U_DB dia:32 in:self.eqPanel],
-                       [self knob:@"eq2.att" title:@"Attack" unit:U_MS dia:32 in:self.eqPanel],
-                       [self knob:@"eq2.rel" title:@"Release" unit:U_MS dia:32 in:self.eqPanel]];
+    [self.bandPop addSubview:self.solo];
+    self.bandPrev = [[MKPush alloc] initWithLabel:@"‹"]; self.bandNext = [[MKPush alloc] initWithLabel:@"›"]; self.bandDel = [[MKPush alloc] initWithLabel:@"×"];
+    for (MKPush *b in @[self.bandPrev, self.bandNext, self.bandDel]) { [b setFrameSize:NSMakeSize(24, 20)]; [self.bandPop addSubview:b]; }
+    self.bandPrev.pressed = ^{ int n = [w.eq neighbour:w.eq.sel dir:-1]; if (n >= 0) { w.eq.sel = n; [w selectBand:n]; } };
+    self.bandNext.pressed = ^{ int n = [w.eq neighbour:w.eq.sel dir:1]; if (n >= 0) { w.eq.sel = n; [w selectBand:n]; } };
+    self.bandDel.pressed = ^{ [w.eq deleteBands:w.eq.picked]; };
+    self.bandPrev.toolTip = SS(@"Предыдущая полоса", @"Previous band"); self.bandNext.toolTip = SS(@"Следующая полоса", @"Next band");
+    self.bandDel.toolTip = SS(@"Удалить выбранные полосы", @"Delete the selected bands");
+    self.bandAuto = [self led:@"eq2.auto" title:@"Auto" in:self.bandPop];
+    self.bandAuto.toolTip = SS(@"Авто-порог: порог, атака и восстановление сами подстраиваются под сигнал полосы. Выключи — появятся ручки", @"Auto threshold: threshold, attack and release follow the band's own signal. Turn off to set them by hand");
+    self.bandKnobs = @[[self knob:@"eq2.hz" title:@"Freq" unit:U_HZ dia:32 in:self.bandPop],
+                       [self knob:@"eq2.db" title:@"Gain" unit:U_DB dia:32 in:self.bandPop],
+                       [self knob:@"eq2.q" title:@"Q" unit:U_Q dia:32 in:self.bandPop],
+                       [self knob:@"eq2.range" title:@"Range" unit:U_DB dia:32 in:self.bandPop],
+                       [self knob:@"eq2.thr" title:@"Threshold" unit:U_DB dia:32 in:self.bandPop],
+                       [self knob:@"eq2.att" title:@"Attack" unit:U_MS dia:32 in:self.bandPop],
+                       [self knob:@"eq2.rel" title:@"Release" unit:U_MS dia:32 in:self.bandPop]];
     for (MKKnob *k in self.bandKnobs) k.alwaysValue = YES;
     self.bandKnobs[3].toolTip = SS(@"Динамика: на сколько полоса меняется, когда её частоты громче порога (0 — статично)", @"Dynamics: how far the band moves when its frequencies are above the threshold (0 = static)");
 
@@ -2709,9 +3891,8 @@ static NSString *KnobHelp(NSString *key) {
     self.plugs.toolTip = SS(@"Лампа — вкл./выкл. · имя — окно плагина · × — убрать", @"Lamp = on/off · name = plugin window · × = remove");
 
     // spectrum analyser
-    _fft = vDSP_create_fftsetup(12, kFFTRadix2);
-    vDSP_hann_window(_win, 4096, vDSP_HANN_NORM);
-    for (int i = 0; i < 256; i++) _spec[i] = _hold[i] = -120;
+    _fft = vDSP_create_fftsetup(13, kFFTRadix2);                         // up to 8192 points
+    for (int i = 0; i < 256; i++) _spec[i] = _hold[i] = _pre[i] = _ext[i] = -120;
     self.eq.spec = _spec; self.eq.specN = 256;
     self.root.onLayout = ^{ [w layout]; };
     [self showTab:2];
@@ -2728,38 +3909,223 @@ static NSString *KnobHelp(NSString *key) {
         NSArray *names = @[@"chorus.", @"delay.", @"reverb.", @"pitch.", @"lofi."];
         int t = wd.fxTab; return @[names[t >= 0 && t < (int)names.count ? t : 0]];
     }];
-    [self selectBand:1];
+    [self selectBand:-1];
     [self applyRTA];
 }
+// Analyser settings live in the window's defaults: eqRTA 0 post / 1 pre / 2 off / 3 pre + post, eqAnaRange 60/90/120,
+// eqRes 1024…8192, eqSpeed 0 fast / 1 slow, eqTilt dB/oct, eqHold, eqGrab (1 = off), eqExt (bundle, "voice" or ""), eqCollide.
 - (void)applyRTA {
     NSUserDefaults *d = [NSUserDefaults standardUserDefaults];
+    NSInteger src = [d integerForKey:@"eqRTA"];
     self.eq.showHold = [d integerForKey:@"eqHold"] == 1;
-    self.eq.showSpec = [self.target isEqual:@"voice"] && [d integerForKey:@"eqRTA"] != 2;
-    for (int i = 0; i < 256; i++) _hold[i] = -120;
+    self.eq.showSpec = src == 0 || src == 3;
+    self.eq.showPre = src == 1 || src == 3;
+    float ar = [d floatForKey:@"eqAnaRange"]; self.eq.anaRange = ar >= 60 ? ar : 90;
+    self.eq.grabOn = [d integerForKey:@"eqGrab"] != 1;
+    NSString *ext = [d stringForKey:@"eqExt"];
+    BOOL extOK = ext.length && ![ext isEqual:self.target];
+    self.eq.showExt = extOK; self.eq.collide = [d integerForKey:@"eqCollide"] != 1;
+    self.eq.extName = extOK ? ([ext isEqual:@"voice"] ? SS(@"Голос", @"Voice") : [self appName:ext]) : nil;
+    self.eq.stereo = self.target && ![self.target isEqual:@"voice"];
+    mona_meters *mu = mm_open_ui();                                        // which apps the bridge copies for the analyser
+    if (mu) {
+        BOOL app = self.target && ![self.target isEqual:@"voice"] && ![self.target isEqual:@"setup"];
+        snprintf(mu->tap[0].bundle, sizeof mu->tap[0].bundle, "%s", app ? self.target.UTF8String : "");
+        snprintf(mu->tap[1].bundle, sizeof mu->tap[1].bundle, "%s", extOK && ![ext isEqual:@"voice"] ? ext.UTF8String : "");
+    }
+    for (int i = 0; i < 256; i++) _hold[i] = _ext[i] = -120;
     [self.eq setNeedsDisplay:YES];
 }
-// The strip below the display follows the selected band (0..5), high-pass (6) or low-pass (7).
+- (NSString *)appName:(NSString *)bundle {
+    for (NSDictionary *r in self.side.rows) if ([r[@"key"] isEqual:bundle] && [r[@"name"] length]) return r[@"name"];
+    return bundle.pathExtension.length ? bundle.pathExtension : bundle;
+}
+- (void)anaSet:(NSMenuItem *)it {
+    NSArray *kv = it.representedObject; NSUserDefaults *d = [NSUserDefaults standardUserDefaults];
+    if ([kv[1] isKindOfClass:NSString.class]) [d setObject:kv[1] forKey:kv[0]]; else [d setFloat:[kv[1] floatValue] forKey:kv[0]];
+    [self applyRTA];
+}
+- (void)anaToggle:(NSMenuItem *)it { NSUserDefaults *d = [NSUserDefaults standardUserDefaults]; NSString *k = it.representedObject; [d setInteger:[d integerForKey:k] == 1 ? 0 : 1 forKey:k]; [self applyRTA]; }
+- (void)eqFlag:(NSMenuItem *)it { NSString *k = it.representedObject; [self set:k value:chain_get([self P], k.UTF8String) > 0.5f ? 0 : 1]; [self.eq setNeedsDisplay:YES]; }
+- (void)eqScale:(NSMenuItem *)it { [self set:@"eq.scale" value:(float)it.tag]; [self.eq setNeedsDisplay:YES]; }
+// The analyser's settings, as a menu (the ANALYSER button and a right-click on the display's background).
+- (void)analyserItems:(NSMenu *)m {
+    NSUserDefaults *d = [NSUserDefaults standardUserDefaults];
+    if (m.numberOfItems) [m addItem:NSMenuItem.separatorItem];
+    NSMenuItem *(^sub)(NSString *, NSString *, NSArray *, NSArray *, float) = ^NSMenuItem *(NSString *title, NSString *key, NSArray *names, NSArray *vals, float cur) {
+        NSMenuItem *top = [m addItemWithTitle:title action:nil keyEquivalent:@""]; NSMenu *sm = [NSMenu new];
+        for (NSUInteger i = 0; i < names.count; i++) {
+            NSMenuItem *it = [sm addItemWithTitle:names[i] action:@selector(anaSet:) keyEquivalent:@""];
+            it.target = self; it.representedObject = @[key, vals[i]]; it.state = fabsf([vals[i] floatValue] - cur) < 0.01f;
+        }
+        top.submenu = sm; return top;
+    };
+    sub(SS(@"Спектр", @"Spectrum"), @"eqRTA", @[SS(@"После обработки", @"Post"), SS(@"До обработки", @"Pre"), SS(@"До и после", @"Pre + post"), SS(@"Выключен", @"Off")], @[@0, @1, @3, @2], [d integerForKey:@"eqRTA"]);
+    sub(SS(@"Диапазон", @"Range"), @"eqAnaRange", @[@"60 dB", @"90 dB", @"120 dB"], @[@60, @90, @120], self.eq.anaRange);
+    float res = [d floatForKey:@"eqRes"]; res = res >= 1024 ? res : 4096;
+    sub(SS(@"Разрешение", @"Resolution"), @"eqRes", @[SS(@"Низкое · 1024", @"Low · 1024"), SS(@"Среднее · 2048", @"Medium · 2048"), SS(@"Высокое · 4096", @"High · 4096"), SS(@"Максимум · 8192", @"Maximum · 8192")], @[@1024, @2048, @4096, @8192], res);
+    sub(SS(@"Скорость", @"Speed"), @"eqSpeed", @[SS(@"Быстро", @"Fast"), SS(@"Средне", @"Medium"), SS(@"Медленно", @"Slow")], @[@0, @2, @1], [d integerForKey:@"eqSpeed"]);
+    float tilt = [d objectForKey:@"eqTilt"] ? [d floatForKey:@"eqTilt"] : 4.5f;
+    sub(SS(@"Наклон", @"Tilt"), @"eqTilt", @[@"0 dB/oct", @"1.5 dB/oct", @"3 dB/oct", @"4.5 dB/oct", @"6 dB/oct"], @[@0, @1.5, @3, @4.5, @6], tilt);
+    NSMenuItem *h = [m addItemWithTitle:SS(@"Держать пики", @"Peak hold") action:@selector(anaToggle:) keyEquivalent:@""]; h.target = self; h.representedObject = @"eqHold"; h.state = [d integerForKey:@"eqHold"] == 1;
+    NSMenuItem *g = [m addItemWithTitle:SS(@"Захват спектра (мышь на спектре)", @"Spectrum Grab") action:@selector(anaToggle:) keyEquivalent:@""]; g.target = self; g.representedObject = @"eqGrab"; g.state = [d integerForKey:@"eqGrab"] != 1;
+    // the external spectrum: the voice or any app, to compare with
+    NSMenuItem *ex = [m addItemWithTitle:SS(@"Внешний спектр", @"External spectrum") action:nil keyEquivalent:@""]; NSMenu *em = [NSMenu new];
+    NSString *cur = [d stringForKey:@"eqExt"] ?: @"";
+    NSMutableArray *keys = [NSMutableArray arrayWithObject:@""], *names = [NSMutableArray arrayWithObject:SS(@"Нет", @"None")];
+    if (![self.target isEqual:@"voice"]) { [keys addObject:@"voice"]; [names addObject:SS(@"Голос", @"Voice")]; }
+    for (NSDictionary *r in self.side.rows) { NSString *k = r[@"key"]; if (![k isEqual:@"voice"] && ![k isEqual:self.target] && ![k isEqual:@"setup"] && k.length) { [keys addObject:k]; [names addObject:[self appName:k]]; } }
+    for (NSUInteger i = 0; i < keys.count; i++) { NSMenuItem *it = [em addItemWithTitle:names[i] action:@selector(anaSet:) keyEquivalent:@""]; it.target = self; it.representedObject = @[@"eqExt", keys[i]]; it.state = [keys[i] isEqual:cur]; }
+    ex.submenu = em;
+    NSMenuItem *co = [m addItemWithTitle:SS(@"Показывать пересечения", @"Show collisions") action:@selector(anaToggle:) keyEquivalent:@""]; co.target = self; co.representedObject = @"eqCollide"; co.state = [d integerForKey:@"eqCollide"] != 1;
+    [m addItem:NSMenuItem.separatorItem];
+    // EQ Match: listen to this page and a reference for a while, then add bands that make one sound like the other
+    NSMenuItem *mt = [m addItemWithTitle:SS(@"Подгонка под образец (EQ Match)", @"EQ Match") action:nil keyEquivalent:@""]; NSMenu *mm2 = [NSMenu new];
+    NSMenuItem *st = [mm2 addItemWithTitle:self.matching ? SS(@"Остановить", @"Stop listening") : SS(@"Слушать (образец — внешний спектр)", @"Listen (reference = external spectrum)") action:@selector(matchToggle) keyEquivalent:@""]; st.target = self;
+    st.enabled = self.matching || self.eq.showExt || [d arrayForKey:@"eqRefSpec"].count == 256;
+    NSMenuItem *sv = [mm2 addItemWithTitle:SS(@"Запомнить этот звук как образец", @"Save input as reference") action:@selector(matchSaveRef) keyEquivalent:@""]; sv.target = self; sv.enabled = _mN > 30;
+    for (NSNumber *n in @[@4, @8, @12]) {
+        NSMenuItem *ap = [mm2 addItemWithTitle:[NSString stringWithFormat:SS(@"Подогнать: %@ полос", @"Match with %@ bands"), n] action:@selector(matchApply:) keyEquivalent:@""];
+        ap.target = self; ap.tag = n.integerValue; ap.enabled = _mN > 30;
+    }
+    mt.submenu = mm2;
+    [m addItem:NSMenuItem.separatorItem];
+    chain_params *p = [self P];
+    NSMenuItem *na = [m addItemWithTitle:SS(@"Natural Phase (как аналог, без задержки)", @"Natural Phase (analog-matched, no latency)") action:@selector(eqFlag:) keyEquivalent:@""]; na.target = self; na.representedObject = @"eq.natural"; na.state = p && p->eq_natural > 0.5f;
+    NSMenuItem *ag = [m addItemWithTitle:SS(@"Авто-громкость", @"Auto gain") action:@selector(eqFlag:) keyEquivalent:@""]; ag.target = self; ag.representedObject = @"eq.autogain"; ag.state = p && p->eq_autogain > 0.5f;
+    NSMenuItem *gs = [m addItemWithTitle:SS(@"Масштаб усиления", @"Gain scale") action:nil keyEquivalent:@""]; NSMenu *gm = [NSMenu new];
+    for (NSNumber *v in @[@0, @25, @50, @75, @100, @125, @150, @200]) { NSMenuItem *it = [gm addItemWithTitle:[NSString stringWithFormat:@"%@%%", v] action:@selector(eqScale:) keyEquivalent:@""]; it.target = self; it.tag = v.integerValue; it.state = p && fabsf(p->eq_scale - v.floatValue) < 0.5f; }
+    gs.submenu = gm;
+    if (![m.itemArray.firstObject.title isEqual:SS(@"Сбросить масштаб частот", @"Reset frequency zoom")]) {
+        NSMenuItem *pi = [m addItemWithTitle:SS(@"Клавиатура пианино", @"Piano display") action:@selector(togglePiano) keyEquivalent:@""]; pi.target = self; pi.state = self.eq.piano;
+    }
+}
+- (void)togglePiano { self.eq.piano = !self.eq.piano; [[NSUserDefaults standardUserDefaults] setBool:self.eq.piano forKey:@"eqPiano"]; [self placePop]; [self.eq setNeedsDisplay:YES]; }
+// ---- EQ Match
+- (void)matchToggle {
+    self.matching = !self.matching;
+    if (self.matching) { _mN = 0; for (int i = 0; i < 256; i++) _mIn[i] = _mRef[i] = 0; }
+    [self.eq setNeedsDisplay:YES];
+}
+- (void)matchSaveRef {
+    NSMutableArray *a = [NSMutableArray array]; for (int i = 0; i < 256; i++) [a addObject:@(_mIn[i] / MAX(_mN, 1))];
+    [[NSUserDefaults standardUserDefaults] setObject:a forKey:@"eqRefSpec"];
+}
+// Average both spectra (dB) while listening; the difference, smoothed to a third of an octave, is what to match.
+- (void)matchFeed {
+    if (!self.matching) return;
+    NSArray *saved = [[NSUserDefaults standardUserDefaults] arrayForKey:@"eqRefSpec"];
+    BOOL useExt = self.eq.showExt;
+    if (!useExt && saved.count != 256) return;
+    if (_spec[128] < -110 && _pre[128] < -110) return;                   // silence: nothing to learn
+    const float *in = self.eq.showPre && !self.eq.showSpec ? _pre : _pre[64] > -119 ? _pre : _spec;
+    for (int i = 0; i < 256; i++) { _mIn[i] += in[i]; _mRef[i] += useExt ? _ext[i] : [saved[i] floatValue]; }
+    _mN++;
+    for (int i = 0; i < 256; i++) {
+        double s = 0; int c = 0;
+        for (int k = -9; k <= 9; k++) if (i + k >= 0 && i + k < 256) { s += (_mRef[i + k] - _mIn[i + k]) / _mN; c++; }
+        _match[i] = (float)(s / c);
+    }
+    double mean = 0; for (int i = 40; i < 230; i++) mean += _match[i]; mean /= 190;   // level is not tone: centre it
+    for (int i = 0; i < 256; i++) _match[i] -= (float)mean;
+    self.eq.match = _mN > 30 ? _match : NULL;
+    self.eq.matchInfo = [NSString stringWithFormat:SS(@"EQ Match: слушаю %.0f с", @"EQ Match: listening %.0f s"), _mN / 62.0];
+}
+// Greedy fit: the largest remaining difference gets a bell (its width from where it halves), up to n bands.
+- (void)matchApply:(NSMenuItem *)it {
+    int n = (int)it.tag; __block float *rest = calloc(256, sizeof(float)); for (int i = 0; i < 256; i++) rest[i] = _match[i];
+    NSMutableArray *made = [NSMutableArray array];
+    [self grouped:^{
+        for (int k = 0; k < n; k++) {
+            int bi = -1; float bv = 0;
+            for (int i = 8; i < 248; i++) if (fabsf(rest[i]) > fabsf(bv)) { bv = rest[i]; bi = i; }
+            if (bi < 0 || fabsf(bv) < 0.75f) break;
+            int lo = bi, hi = bi; while (lo > 0 && fabsf(rest[lo]) > fabsf(bv) / 2 && rest[lo] * bv > 0) lo--; while (hi < 255 && fabsf(rest[hi]) > fabsf(bv) / 2 && rest[hi] * bv > 0) hi++;
+            double f = 20 * pow(1000, (bi + 0.5) / 256), fl = 20 * pow(1000, (lo + 0.5) / 256), fh = 20 * pow(1000, (hi + 0.5) / 256);
+            float q = (float)fmin(fmax(f / fmax(fh - fl, 1), 0.3), 8), g = fmaxf(fminf(bv, 12), -12);
+            chain_params *p = [self P]; int b = FreeBand(p); if (b < 0) break;
+            NSString *pre = [NSString stringWithFormat:@"eq%d.", b + 1];
+            for (size_t ki = 0; ki < CHAIN_NKEYS; ki++) if (!strncmp(kChainKeys[ki].key, pre.UTF8String, pre.length)) [self set:@(kChainKeys[ki].key) value:kChainKeys[ki].def];
+            [self set:[pre stringByAppendingString:@"type"] value:EQ_BELL]; [self set:[pre stringByAppendingString:@"hz"] value:(float)f];
+            [self set:[pre stringByAppendingString:@"q"] value:q]; [self set:[pre stringByAppendingString:@"db"] value:roundf(g * 10) / 10];
+            [self set:[pre stringByAppendingString:@"on"] value:1];
+            [made addObject:@(b)];
+            chain_bandf bf; chain_band_design(&bf, 48000, EQ_BELL, f, q, g, 12, false, false);   // take what it does off the rest
+            for (int i = 0; i < 256; i++) { double w = 2 * M_PI * fmin(20 * pow(1000, (i + 0.5) / 256), 23900) / 48000; rest[i] -= (float)(20 * log10(chain_bandf_mag(&bf, w))); }
+        }
+    }];
+    free(rest);
+    self.matching = NO; self.eq.match = NULL; self.eq.matchInfo = nil;
+    NSMutableIndexSet *s = [NSMutableIndexSet indexSet]; for (NSNumber *b in made) [s addIndex:b.unsignedIntegerValue];
+    if (s.count) [self.eq selectSet:s];
+    [self flush];
+}
+// Several keys as one undo step.
+- (void)grouped:(void (^)(void))b {
+    if (_grouping) { b(); return; }
+    [self record]; _grouping = YES; b(); _grouping = NO;
+    [self flush]; [self sync];
+}
+- (void)soloBand:(int)band on:(BOOL)on { [self set:@"eq.solo" value:on && band < CHAIN_BANDS ? band + 1 : 0]; [self flush]; [self.eq setNeedsDisplay:YES]; }
+// The card follows the selected band (0..23), high-pass (EQ_HP) or low-pass (EQ_LP); -1 puts it away.
 - (void)selectBand:(int)i {
-    self.eq.sel = i; self.bandTabs.sel = i;
-    BOOL cut = i >= 6;
-    self.bandPower.key = BandKey(i, @"on");
-    [self.bandPower setTitleText:cut ? (i == 6 ? @"HPF" : @"LPF") : [NSString stringWithFormat:@"Band %d", i + 1]];
+    if (self.eq.sel != i) self.eq.sel = i;
+    self.bandHint.hidden = i >= 0;
+    if (i < 0) { self.bandPop.hidden = YES; [self.eq setNeedsDisplay:YES]; return; }
+    BOOL cut = i >= CHAIN_BANDS;
+    self.bandPop.band = i;
+    self.bandPower.key = ActKey(i);
+    NSUInteger n = self.eq.picked.count;
+    NSString *title = cut ? (i == EQ_HP ? @"HPF" : @"LPF") : [NSString stringWithFormat:@"Band %d", i + 1];
+    if (n > 1) title = [NSString stringWithFormat:@"%@ +%lu", title, (unsigned long)(n - 1)];
+    [self.bandPower setTitleText:title];
     self.bandPower.color = Hex([BandColor(i) blendedColorWithFraction:0.35 ofColor:NSColor.whiteColor]);
-    self.bandType.key = BandKey(i, @"type"); self.slopeSeg.key = BandKey(i, @"slope");
-    self.bandType.hidden = cut; self.solo.hidden = cut; self.slopeSeg.hidden = !cut;
-    NSArray *f = @[@"hz", @"q", @"db", @"range", @"thr", @"att", @"rel"];
+    self.bandType.key = BandKey(i, @"type"); self.slopeSeg.key = BandKey(i, @"slope"); self.bandPlace.key = BandKey(i, @"place"); self.bandAuto.key = BandKey(i, @"auto");
+    NSArray *f = @[@"hz", @"db", @"q", @"range", @"thr", @"att", @"rel"];
     for (NSUInteger k = 0; k < self.bandKnobs.count; k++) {
         self.bandKnobs[k].key = BandKey(i, f[k]);
         self.bandKnobs[k].toolTip = KnobHelp(BandKey(i, f[k]));
-        self.bandKnobs[k].hidden = cut && k > 0;
         self.bandKnobs[k].value = NAN;
     }
-    [self layout];
+    self.bandPop.hidden = NO;
+    [self placePop];
     if (self.target) [self sync];
+}
+// Lay the band card out under the display, the whole width of it: what each shape uses (Gain only where it has one,
+// Range for bells and shelves, Threshold / Attack / Release on a dynamic band without auto threshold), its pointer on the dot.
+- (void)placePop {
+    int i = self.eq.sel;
+    if (i < 0 || !self.target || !self.bandPop || self.bandPop.hidden) return;
+    chain_params *p = [self P]; if (!p) return;
+    BOOL cut = i >= CHAIN_BANDS;
+    int ty = BandShape(p, i);
+    BOOL gain = !cut && chain_has_gain(ty), canDyn = !cut && chain_can_dyn(ty), dynb = canDyn && p->eq_range[i] != 0, man = dynb && p->eq_auto[i] < 0.5f;
+    BOOL vis[7] = {YES, gain, !cut, canDyn, man, man, man};
+    for (NSUInteger k = 0; k < self.bandKnobs.count; k++) self.bandKnobs[k].hidden = !vis[k];
+    self.bandType.hidden = cut; self.bandPlace.hidden = cut || !self.eq.stereo; self.bandAuto.hidden = !dynb;
+    CGFloat kh = self.bandKnobs[0].frame.size.height;
+    NSRect ef = self.eq.frame; CGFloat pw = ef.size.width;              // the card runs the whole width of the display
+    CGFloat x = 124, xr = pw - (self.bandPlace.hidden ? 40 : 98);       // left: switches; right: stereo placement, band stepping, delete
+    if (dynb) { [self.bandAuto fit]; xr -= self.bandAuto.frame.size.width + 10; }   // Auto gets its own place before them
+    NSMutableArray<MKKnob *> *kv = [NSMutableArray array]; for (MKKnob *k in self.bandKnobs) if (!k.hidden) [kv addObject:k];
+    CGFloat slot = kv.count ? (xr - x) / kv.count : 0;                   // knobs spread evenly over the rest
+    for (NSUInteger n = 0; n < kv.count; n++) [kv[n] setFrameOrigin:NSMakePoint(round(x + slot * n + (slot - kv[n].frame.size.width) / 2), 14)];
+    [self.bandPower setFrameOrigin:NSMakePoint(12, 14)];
+    if (cut) [self.slopeSeg setFrameOrigin:NSMakePoint(10, 39)];
+    else { [self.bandType setFrameOrigin:NSMakePoint(10, 39)]; [self.slopeSeg setFrameOrigin:NSMakePoint(10, 65)]; }
+    [self.solo setFrameOrigin:NSMakePoint(72, cut ? 39 : 65)];
+    if (!self.bandPlace.hidden) [self.bandPlace setFrameOrigin:NSMakePoint(pw - 92, 39)];
+    [self.bandPrev setFrameOrigin:NSMakePoint(pw - 34, 12)]; [self.bandNext setFrameOrigin:NSMakePoint(pw - 34, 36)]; [self.bandDel setFrameOrigin:NSMakePoint(pw - 34, 66)];
+    if (dynb) [self.bandAuto setFrameOrigin:NSMakePoint(xr + 4, 14)];
+    CGFloat ph = MAX(kh + 12, 88) + 6;
+    NSPoint q = [self.eq node:i p:p];
+    self.bandPop.frame = NSMakeRect(ef.origin.x, NSMaxY(ef) + 4, pw, ph);
+    self.bandPop.pointerX = q.x;                                        // the pointer still marks the dot
+    [self.bandPop setNeedsDisplay:YES];
 }
 - (void)soloOn:(BOOL)on {
     int i = self.eq.sel;
-    [self set:@"eq.solo" value:on && i < 6 ? i + 1 : 0];
+    [self set:@"eq.solo" value:on && i >= 0 && i < CHAIN_BANDS ? i + 1 : 0];
     [self flush];
 }
 
@@ -3146,23 +4512,13 @@ static NSString *ChanName(NSString *uid, int c) {
     self.fxPanel.frame = NSMakeRect(x0 + dynW + tubeW + 2 * gap, y2, fxW, r2);
 
     // EQ: analyser options right of the title, display, band tabs, the strip of the selected band
-    CGFloat lx = eqW - 16;
-    for (MKSeg *sg in [self.rtaSegs reverseObjectEnumerator]) { lx -= sg.frame.size.width; [sg setFrameOrigin:NSMakePoint(lx, 9)]; lx -= 8; }
-    [self.rtaLabel sizeToFit]; [self.rtaLabel setFrameOrigin:NSMakePoint(lx - self.rtaLabel.frame.size.width - 2, 12)];
-    self.rtaLabel.hidden = lx - self.rtaLabel.frame.size.width < 150;
-    CGFloat bkh = self.bandKnobs[0].frame.size.height, stripTop = r1 - bkh - 10, tabsTop = stripTop - 34;
-    self.eq.frame = NSMakeRect(14, 38, eqW - 28, tabsTop - 44);
-    self.bandTabs.frame = NSMakeRect(14, tabsTop, eqW - 28, 30);
-    [self.bandPower setFrameOrigin:NSMakePoint(16, stripTop + 6)];
-    [self.bandType setFrameOrigin:NSMakePoint(16, stripTop + 36)];
-    [self.slopeSeg setFrameOrigin:NSMakePoint(16, stripTop + 36)];
-    [self.solo setFrameOrigin:NSMakePoint(16, stripTop + 66)];
-    NSMutableArray *vis = [NSMutableArray array]; for (MKKnob *k in self.bandKnobs) if (!k.hidden) [vis addObject:k];
-    {                                                                   // the band's knobs read left to right from the switches
-        CGFloat x = 132, tw = 0; for (NSView *v in vis) tw += v.frame.size.width;
-        CGFloat gap = vis.count > 1 ? MIN(26, (eqW - 10 - x - tw) / (vis.count - 1)) : 0;
-        for (NSView *v in vis) { [v setFrameOrigin:NSMakePoint(round(x), round(stripTop))]; x += v.frame.size.width + gap; }
-    }
+    CGFloat lx = eqW - 16 - self.freezeBtn.frame.size.width;
+    [self.freezeBtn setFrameOrigin:NSMakePoint(lx, 10)]; lx -= 8 + self.anaBtn.frame.size.width;
+    [self.anaBtn setFrameOrigin:NSMakePoint(lx, 10)];
+    CGFloat cardH = MAX(self.bandKnobs[0].frame.size.height + 12, 88) + 6;  // the strip under the display holds the band card
+    self.eq.frame = NSMakeRect(14, 38, eqW - 28, r1 - 52 - cardH - 6);
+    self.bandHint.frame = NSMakeRect(14, NSMaxY(self.eq.frame) + 4 + cardH / 2 - 8, eqW - 28, 16);
+    [self placePop];
     // compressor: curve and GR meter on the left, knobs in a 3 x 2 grid on the right
     CGFloat kw = self.compKnobs[0].frame.size.width, kh = self.compKnobs[0].frame.size.height;
     CGFloat gridW = 2 * kw + 4, curveW = compW - gridW - 18 - 40, curveH = r1 - 54;
@@ -3226,13 +4582,15 @@ static NSString *ChanName(NSString *uid, int c) {
         NSString *sec = [k.key componentsSeparatedByString:@"."][0];
         float secOn = 1;
         if ([sec isEqual:@"tube"]) secOn = p->tube_model >= 1 || [k.key isEqual:@"tube.model"];
-        else if ([sec hasPrefix:@"eq"] && sec.length == 3) secOn = chain_get(p, [[sec stringByAppendingString:@".on"] UTF8String]);
+        else if ([sec hasPrefix:@"eq"] && sec.length >= 3 && isdigit([sec characterAtIndex:2]))
+            secOn = chain_get(p, [[sec stringByAppendingString:@".on"] UTF8String]) * chain_get(p, [[sec stringByAppendingString:@".act"] UTF8String]);
         else if (![sec hasPrefix:@"eq"] && ![sec isEqual:@"out"]) { const chain_key *ki = KeyInfo([sec stringByAppendingString:@".on"]); if (ki) secOn = chain_get(p, ki->key); }
         k.dim = !on || secOn < 0.5f;
     }
     for (MKLed *l in self.leds) l.on = (IsUIKey(l.key) ? [self getKey:l.key] : chain_get(p, l.key.UTF8String)) > 0.5f;
     for (MKSeg *sg in self.segs) sg.value = IsUIKey(sg.key) ? [self getKey:sg.key] : chain_get(p, sg.key.UTF8String);
-    [self.bandTabs setNeedsDisplay:YES];
+    for (MKPick *pk in self.picks) { pk.value = chain_get(p, pk.key.UTF8String); [pk setNeedsDisplay:YES]; }
+    [self placePop];
     int pr = chain_which_preset(p);
     [self showPreset:pr];
     for (NSView *v in @[self.eq, self.transfer, self.chain, self.plugs]) [v setNeedsDisplay:YES];
@@ -3510,7 +4868,8 @@ static NSString *PluginStatePath(uint32_t pid) { char p[1200]; ph_state_path(pid
 - (void)pick:(NSString *)k {
     if (self.target && [self P]->eq_solo != 0) { [self P]->eq_solo = 0; _dirty = YES; }
     [self flush];
-    if (![self.target isEqual:k]) [self.transfer clearHistory];   // the history belongs to the page it was recorded on
+    BOOL newPage = ![self.target isEqual:k];
+    if (newPage) [self.transfer clearHistory];   // the history belongs to the page it was recorded on
     self.target = k; self.side.selected = k;
     BOOL voice = [k isEqual:@"voice"], setup = [k isEqual:@"setup"];
     self.heading.stringValue = setup ? SS(@"Вход и выход", @"Input & output") : voice ? SS(@"Микрофон", @"Microphone") : NameOfApp(k);
@@ -3520,6 +4879,12 @@ static NSString *PluginStatePath(uint32_t pid) { char p[1200]; ph_state_path(pid
     [self fillSetup];
     [self layout];                                   // the header fits its new texts
     [self applyRTA];
+    if (!setup && ![self.bandPage isEqual:k]) {      // a new page opens on its first band that is on
+        self.bandPage = k;
+        chain_params *p0 = [self P]; int first = -1;
+        for (int b = 0; b < CHAIN_BANDS && first < 0; b++) if (p0->eq_on[b] > 0.5f) first = b;
+        [self selectBand:first];
+    }
     [self sync];
 }
 static NSString *AppSub(NSString *b, BOOL playing, NSDictionary *spec) {
@@ -3615,12 +4980,12 @@ static NSString *AppSub(NSString *b, BOOL playing, NSDictionary *spec) {
     BOOL voice = [self.target isEqual:@"voice"] || [self.target isEqual:@"setup"];   // the setup page shows the mic meters
     float inDb = -120, outDb = -120, cgr = 0, tgr = 0, dgr = 0, gate = 1, cin = -120;
     BOOL sideDirty = NO;
-    float dyn[6] = {0};
+    float dyn[MM_BANDS] = {0};
     if (mm) {
         BOOL alive = ns - mm->t < 400000000ull;
         if (voice && alive) {
             inDb = DB(mm->in_pk); outDb = DB(mm->out_pk); cgr = mm->comp_gr; tgr = mm->tube_gr; dgr = mm->ds_gr; gate = mm->gate; cin = mm->comp_in;
-            for (int b = 0; b < 6; b++) dyn[b] = mm->eq_dyn[b];
+            for (int b = 0; b < MM_BANDS; b++) dyn[b] = mm->eq_dyn[b];
         }
         for (NSDictionary *r in self.side.rows) {
             NSString *k = r[@"key"]; float lv = -120;
@@ -3631,7 +4996,7 @@ static NSString *AppSub(NSString *b, BOOL playing, NSDictionary *spec) {
                 lv = fmaxf(lv, DB(e->pk));
                 if (!voice && [k isEqual:self.target]) {
                     outDb = fmaxf(outDb, DB(e->pk)); cgr = fmaxf(cgr, e->comp_gr); tgr = fmaxf(tgr, e->tube_gr);
-                    for (int b = 0; b < 6; b++) if (fabsf(e->eq_dyn[b]) > fabsf(dyn[b])) dyn[b] = e->eq_dyn[b];
+                    for (int b = 0; b < MM_BANDS; b++) if (fabsf(e->eq_dyn[b]) > fabsf(dyn[b])) dyn[b] = e->eq_dyn[b];
                 }
             }
             float old = self.side.levels[k] ? self.side.levels[k].floatValue : -120;
@@ -3647,8 +5012,9 @@ static NSString *AppSub(NSString *b, BOOL playing, NSDictionary *spec) {
         if (fabsf([self.side.levels[@"voice"] floatValue] - outDb) > 0.1f) { self.side.levels[@"voice"] = @(outDb); [self.side setNeedsDisplay:YES]; }
         [self demoSpectrum];
     }
+    if (gDemoSignal && !voice) [self demoSpectrum];                // tests: an app page's analyser shows the same made-up moment
     BOOL dynMoved = NO;                                            // dynamic EQ bands moving right now
-    for (int b = 0; b < 6; b++) if (fabsf(dyn[b] - _eqDyn[b]) > 0.05f) { _eqDyn[b] = dyn[b]; dynMoved = YES; }
+    for (int b = 0; b < MM_BANDS; b++) if (fabsf(dyn[b] - _eqDyn[b]) > 0.05f) { _eqDyn[b] = dyn[b]; dynMoved = YES; }
     if (dynMoved) [self.eq setNeedsDisplay:YES];
     self.inMeter.value = voice ? inDb : -120; self.outMeter.value = outDb;
     if (!self.setupView.hidden) self.bigIn.value = inDb;
@@ -3668,49 +5034,80 @@ static NSString *AppSub(NSString *b, BOOL playing, NSDictionary *spec) {
     double dt = lastStep > 0 ? fmin(fmax(now - lastStep, 1 / 240.0), 0.05) : 1 / 60.0; lastStep = now;
     [self.vu step:dt];
     static double lastSpec;                                        // the spectrum keeps its 60 Hz smoothing
-    if (!gDemoSignal && voice && mm && ns - mm->t < 400000000ull && now - lastSpec >= 1 / 62.0) { lastSpec = now; [self spectrum:mm]; }
+    if (!gDemoSignal && mm && now - lastSpec >= 1 / 62.0) { lastSpec = now; [self spectrum:mm voice:voice]; }
 }
-- (void)demoSpectrum {                                             // tests: a voice spectrum after the high-pass, as the analyser shows it
-    BOOL pre = [[NSUserDefaults standardUserDefaults] integerForKey:@"eqRTA"] == 1;
-    for (int i = 0; i < 256; i++) {
+- (void)demoSpectrum {                                             // tests: a voice spectrum before and after the high-pass, as the analyser shows it
+    for (int pass = 0; pass < 2; pass++) for (int i = 0; i < 256; i++) {
         double f = 20 * pow(1000, (i + 0.5) / 256.0);
         double db = -40 - 2.2 * fabs(log2(f / 900));                                   // broad body of the voice
-        double hp = pre ? 55 : 110;                                                    // PRE: only the mic's own roll-off
+        double hp = pass ? 55 : 110;                                                   // pre: only the mic's own roll-off
         if (f < hp) db -= 22 * log2(hp / f);                                           // high-pass below ~100 Hz
         if (f < 2500) db += 5 * cos(2 * M_PI * f / 140) * (1 - f / 2500);              // harmonics of a ~140 Hz voice
         db += 4 * exp(-pow(log2(f / 3200), 2) * 6);                                    // presence
         if (f > 7000) db -= 14 * log2(f / 7000);                                       // top end falls away
         db += 1.5 * sin(i * 1.7) * sin(i * 0.31);                                      // a little roughness
-        _spec[i] = (float)db; _hold[i] = (float)(db + 4 + 2 * sin(i * 0.9));
+        if (pass) _pre[i] = (float)(db + 1.5); else { _spec[i] = (float)db; _hold[i] = (float)(db + 4 + 2 * sin(i * 0.9)); }
+        if (!pass) _ext[i] = (float)(-46 - 3 * fabs(log2(f / 2200)) + 3 * sin(i * 0.37));   // e.g. music under the voice
     }
     [self.eq setNeedsDisplay:YES];
 }
-- (void)spectrum:(const mona_meters *)mm {
-    static float buf[4096], re[2048], im[2048], mag[2048];
+// One analyser spectrum (256 log bins, 20 Hz – 20 kHz) of the last n samples of a ring, into out (dB), smoothed.
+- (void)fft:(const float *)ring w:(uint32_t)w rate:(float)rate into:(float *)out hold:(BOOL)hold {
+    static float buf[8192], re[4096], im[4096], mag[4096];
     NSUserDefaults *d = [NSUserDefaults standardUserDefaults];
-    NSInteger src = [d integerForKey:@"eqRTA"], resp = [d integerForKey:@"eqResp"], speed = [d integerForKey:@"eqSpeed"];
-    if (src == 2) return;
-    const float *ring = src == 1 ? mm->ring_pre : mm->ring;
-    uint32_t w = atomic_load_explicit(&((mona_meters *)mm)->ring_w, memory_order_acquire);
-    for (uint32_t i = 0; i < 4096; i++) buf[i] = ring[(w - 4096 + i) % MM_RING] * _win[i];
+    NSInteger speed = [d integerForKey:@"eqSpeed"];
+    int n = (int)[d integerForKey:@"eqRes"]; if (n != 1024 && n != 2048 && n != 8192) n = 4096;
+    int lg = (int)log2(n);
+    if (_winLen != n) { vDSP_hann_window(_winN, (vDSP_Length)n, vDSP_HANN_NORM); _winLen = n; }
+    float tilt = [d objectForKey:@"eqTilt"] ? [d floatForKey:@"eqTilt"] : 4.5f;
+    for (int i = 0; i < n; i++) buf[i] = ring[(w - (uint32_t)n + (uint32_t)i) % MM_RING] * _winN[i];
     DSPSplitComplex sc = {re, im};
-    vDSP_ctoz((const DSPComplex *)buf, 2, &sc, 1, 2048);
-    vDSP_fft_zrip(_fft, &sc, 1, 12, FFT_FORWARD);
-    vDSP_zvmags(&sc, 1, mag, 1, 2048);
-    float rate = mm->rate > 0 ? mm->rate : 48000, norm = 20 * log10f(2048);
+    vDSP_ctoz((const DSPComplex *)buf, 2, &sc, 1, (vDSP_Length)(n / 2));
+    vDSP_fft_zrip(_fft, &sc, 1, (vDSP_Length)lg, FFT_FORWARD);
+    vDSP_zvmags(&sc, 1, mag, 1, (vDSP_Length)(n / 2));
+    float norm = 20 * log10f(n / 2.0f);
+    float up = speed == 1 ? 0.25f : speed == 2 ? 0.4f : 0.6f, down = speed == 1 ? 0.3f : speed == 2 ? 0.55f : 0.9f;
+    double tnow = CACurrentMediaTime();
     for (int i = 0; i < 256; i++) {
         double f0 = 20 * pow(1000, i / 256.0), f1 = 20 * pow(1000, (i + 1) / 256.0);
-        int b0 = MAX(1, (int)(f0 / rate * 4096)), b1 = MAX(b0, (int)(f1 / rate * 4096));
-        float m = 0; int cnt = 0;
-        for (int b = b0; b <= b1 && b < 2048; b++) { if (resp == 1) m += mag[b]; else m = fmaxf(m, mag[b]); cnt++; }
-        if (resp == 1 && cnt) m /= cnt;
-        float db = 10 * log10f(m + 1e-12f) - norm + 3 * log2f((float)(f0 / 1000));   // +3 dB/oct tilt
-        float up = speed == 1 ? 0.25f : 0.6f, down = speed == 1 ? 0.3f : 0.9f;
-        _spec[i] = db > _spec[i] ? _spec[i] + up * (db - _spec[i]) : fmaxf(db, _spec[i] - down);
-        double tnow = CACurrentMediaTime();                                  // peak hold: 2 s, then falls slowly
-        if (_spec[i] >= _hold[i]) { _hold[i] = _spec[i]; _holdT[i] = (float)fmod(tnow, 100000); }
-        else if (fmod(tnow, 100000) - _holdT[i] > 2) _hold[i] -= 0.15f;
+        int b0 = MAX(1, (int)(f0 / rate * n)), b1 = MAX(b0, (int)(f1 / rate * n));
+        float m = 0;
+        for (int b = b0; b <= b1 && b < n / 2; b++) m = fmaxf(m, mag[b]);
+        float db = 10 * log10f(m + 1e-12f) - norm + tilt * log2f((float)(sqrt(f0 * f1) / 1000));   // tilt around 1 kHz
+        out[i] = db > out[i] ? out[i] + up * (db - out[i]) : fmaxf(db, out[i] - down);
+        if (hold) {                                                      // peak hold: 2 s, then falls slowly
+            if (out[i] >= _hold[i]) { _hold[i] = out[i]; _holdT[i] = (float)fmod(tnow, 100000); }
+            else if (fmod(tnow, 100000) - _holdT[i] > 2) _hold[i] -= 0.15f;
+        }
     }
+}
+- (void)decay:(float *)a { for (int i = 0; i < 256; i++) a[i] = fmaxf(a[i] - 1.2f, -120); }
+- (void)spectrum:(const mona_meters *)mm voice:(BOOL)voice {
+    NSUserDefaults *d = [NSUserDefaults standardUserDefaults];
+    NSInteger src = [d integerForKey:@"eqRTA"];
+    if (self.eq.freeze || self.eq.grabbing) return;                      // Freeze held, or grabbing a peak: hold still
+    uint64_t ns = mm_now();
+    BOOL post = src == 0 || src == 3, pre = src == 1 || src == 3;
+    const float *ring = NULL, *rpre = NULL; uint32_t w = 0; float rate = 48000;
+    if (voice) {
+        if (ns - mm->t < 400000000ull) { ring = mm->ring; rpre = mm->ring_pre; w = atomic_load_explicit(&((mona_meters *)mm)->ring_w, memory_order_acquire); rate = mm->rate > 0 ? mm->rate : 48000; }
+    } else {
+        const mm_tap *t = &mm->tap[0];
+        if (!strcmp(t->bundle, self.target.UTF8String) && ns - t->t < 400000000ull) { ring = t->ring; rpre = t->pre; w = atomic_load_explicit(&((mm_tap *)t)->w, memory_order_acquire); rate = t->rate > 0 ? t->rate : 48000; }
+    }
+    if (ring && post) [self fft:ring w:w rate:rate into:_spec hold:YES]; else [self decay:_spec];
+    if (rpre && pre) [self fft:rpre w:w rate:rate into:_pre hold:!post]; else [self decay:_pre];
+    if (self.eq.showExt) {                                               // the external spectrum: voice, or the app in tap 1
+        NSString *ext = [d stringForKey:@"eqExt"];
+        if ([ext isEqual:@"voice"]) {
+            if (ns - mm->t < 400000000ull) [self fft:mm->ring w:atomic_load_explicit(&((mona_meters *)mm)->ring_w, memory_order_acquire) rate:mm->rate > 0 ? mm->rate : 48000 into:_ext hold:NO]; else [self decay:_ext];
+        } else {
+            const mm_tap *t = &mm->tap[1];
+            if (ext.length && !strcmp(t->bundle, ext.UTF8String) && ns - t->t < 400000000ull) [self fft:t->ring w:atomic_load_explicit(&((mm_tap *)t)->w, memory_order_acquire) rate:t->rate > 0 ? t->rate : 48000 into:_ext hold:NO];
+            else [self decay:_ext];
+        }
+    }
+    [self matchFeed];
     [self.eq setNeedsDisplay:YES];
 }
 
@@ -3791,6 +5188,26 @@ int mona_settings_main(const char *target) {
         const char *hov = getenv("MONA_SNAPSHOT_HOVER");      // tests: show one knob as if the mouse were over it
         if (hov) dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.2 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
             for (MKKnob *k in gSettings.knobs) if ([k.key isEqual:[NSString stringWithUTF8String:hov]] && !k.hidden && k.window) { [k forceHover]; break; }
+        });
+        const char *eqv = getenv("MONA_SNAPSHOT_EQ");          // tests: EQ display options for a picture, e.g. "piano,pre,ext,hover=4,pick=2+4"
+        if (eqv) dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.3 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            MKEQ *q = gSettings.eq; NSString *o = [NSString stringWithUTF8String:eqv];
+            for (NSString *f in [o componentsSeparatedByString:@","]) {
+                if ([f isEqual:@"piano"]) q.piano = YES;
+                else if ([f isEqual:@"pre"]) q.showPre = YES;
+                else if ([f isEqual:@"ext"]) { q.showExt = YES; q.extName = @"Spotify"; q.collide = YES; }
+                else if ([f hasPrefix:@"pick="]) {
+                    NSMutableIndexSet *s2 = [NSMutableIndexSet indexSet];
+                    for (NSString *n in [[f substringFromIndex:5] componentsSeparatedByString:@"+"]) [s2 addIndex:(NSUInteger)(n.intValue - 1)];
+                    [q selectSet:s2];
+                } else if ([f hasPrefix:@"hover="]) {
+                    int b = [f substringFromIndex:6].intValue - 1;
+                    NSPoint v = [q node:b p:[gSettings P]];
+                    [q mouseMoved:[NSEvent mouseEventWithType:NSEventTypeMouseMoved location:[q convertPoint:v toView:nil] modifierFlags:0 timestamp:0
+                                                 windowNumber:q.window.windowNumber context:nil eventNumber:0 clickCount:0 pressure:0]];
+                }
+            }
+            [gSettings placePop]; [q setNeedsDisplay:YES];
         });
         const char *shot = getenv("MONA_SNAPSHOT");          // tests: render the window to a PNG and quit
         const char *ssz = getenv("MONA_SNAPSHOT_SIZE");       // tests: window size, e.g. 2514x1355

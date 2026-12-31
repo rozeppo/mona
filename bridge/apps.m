@@ -187,7 +187,7 @@ static void meter_entry(int slot, const char *bundle, const float *l, const floa
     mm_peak(&e->pk, pk, n, (float)rate);
     e->comp_gr = c->comp ? st->lastGrDb : 0;
     e->tube_gr = c->tube ? st->tube.lastGrDb : 0;
-    for (int b = 0; b < 6; b++) e->eq_dyn[b] = c->dyn[b] ? st->bDyn[b] : 0;
+    for (int b = 0; b < MM_BANDS; b++) e->eq_dyn[b] = c->dyn[b] ? st->bDyn[b] : 0;
     e->t = mm_now();
 }
 
@@ -253,8 +253,10 @@ bool mona_apps_mix(float *mono, float *lr, uint32_t n) {
         if (!atomic_load_explicit(&a->on, memory_order_acquire)) continue;
         cm_rs_pull(&a->sl, &a->rl, l, n); cm_rs_pull(&a->sr, &a->rr, r, n);
         const chain_coefs *c = &a->co[atomic_load_explicit(&a->ci, memory_order_acquire)];
-        if (c->active) for (uint32_t i = 0; i < n; i++) { l[i] = chain_run(c, &a->st[0], l[i]); r[i] = chain_run(c, &a->st[1], r[i]); }
+        mm_tap_feed(gMM, a->bundle, l, r, n, 1, (float)a->rate, false);
+        if (c->active) for (uint32_t i = 0; i < n; i++) chain_run2(c, &a->st[0], &a->st[1], &l[i], &r[i]);
         { float *io[2] = {l, r}; ph_process(&a->plug, io, 2, n); }
+        mm_tap_feed(gMM, a->bundle, l, r, n, 1, (float)a->rate, true);
         meter_entry(k, a->bundle, l, r, n, 1, a->rate, &a->st[0], c);
         float g = a->gain;
         for (uint32_t i = 0; i < n; i++) {
@@ -308,13 +310,15 @@ static OSStatus route_proc(AudioObjectID dev, const AudioTimeStamp *now, const A
     float L[1024], Rr[1024];
     for (UInt32 done = 0; done < total;) {
         UInt32 n = MIN(total - done, 1024u);
+        mm_tap_feed(gMM, rt->bundle, x + (size_t)done * tch, tch > 1 ? x + (size_t)done * tch + 1 : NULL, n, tch, (float)rt->rate, false);
         for (UInt32 i = 0; i < n; i++) {
             const float *f = x + (size_t)(done + i) * tch;
             float l = f[0], r = tch > 1 ? f[1] : f[0];
-            L[i] = c->active ? chain_run(c, &rt->st[0], l) : l;
-            Rr[i] = c->active ? chain_run(c, &rt->st[1], r) : r;
+            chain_run2(c, &rt->st[0], &rt->st[1], &l, &r);
+            L[i] = l; Rr[i] = r;
         }
         { float *io[2] = {L, Rr}; ph_process(&rt->plug, io, 2, n); }
+        mm_tap_feed(gMM, rt->bundle, L, Rr, n, 1, (float)rt->rate, true);
         {                                                                   // app volume, 20 ms glide: no clicks
             float gt = rt->gain, g = rt->g, k = 1.0f - expf(-1.0f / (0.02f * (float)rt->rate));
             for (UInt32 i = 0; i < n; i++) { g += (gt - g) * k; L[i] *= g; Rr[i] *= g; }
