@@ -4,6 +4,7 @@
 // draggable bands over the live spectrum, compressor curve with a live dot, and small
 // displays for the time effects. Every change goes to chains.conf (the bridge picks it up
 // within 25 ms); live levels come from meters.bin (meters.h).
+#import <objc/runtime.h>
 #import <AppKit/AppKit.h>
 #import <Accelerate/Accelerate.h>
 #import <QuartzCore/QuartzCore.h>
@@ -662,7 +663,20 @@ static NSString *OffText(void) { return @"OFF"; }
 @property (nonatomic) BOOL lamp;     // backlight on
 - (void)step:(double)dt;
 @end
-@implementation MKVU { double _x, _v, _drawnX; NSImage *_face, *_over; NSSize _cacheFor; int _cacheMode; BOOL _cacheLamp; }
+static NSImage *Rasterized(NSImage *img, CGFloat px) {
+    NSSize sz = img.size;
+    NSBitmapImageRep *rep = [[NSBitmapImageRep alloc] initWithBitmapDataPlanes:NULL pixelsWide:(NSInteger)ceil(sz.width * px) pixelsHigh:(NSInteger)ceil(sz.height * px)
+        bitsPerSample:8 samplesPerPixel:4 hasAlpha:YES isPlanar:NO colorSpaceName:NSDeviceRGBColorSpace bytesPerRow:0 bitsPerPixel:0];
+    if (!rep) return img;
+    rep.size = sz;
+    [NSGraphicsContext saveGraphicsState];
+    [NSGraphicsContext setCurrentContext:[NSGraphicsContext graphicsContextWithBitmapImageRep:rep]];
+    [img drawInRect:NSMakeRect(0, 0, sz.width, sz.height)];
+    [NSGraphicsContext restoreGraphicsState];
+    NSImage *out = [[NSImage alloc] initWithSize:sz]; [out addRepresentation:rep];
+    return out;
+}
+@implementation MKVU { double _x, _v, _drawnX; NSImage *_face, *_over; NSSize _cacheFor; int _cacheMode; BOOL _cacheLamp; CGFloat _cachePx; NSMutableDictionary *_memo; }
 static const double kSweep = 40;     // degrees each side
 static double VUPos(double vu) { return (pow(10, vu / 20) - 0.1) / (pow(10, 3 / 20.0) - 0.1); }
 static double GRPos(double gr) {      // labels 20 15 12 9 6 3 0 evenly spaced
@@ -695,8 +709,17 @@ static double GRPos(double gr) {      // labels 20 15 12 9 6 3 0 evenly spaced
 }
 - (void)cache {
     NSRect fr = self.faceRect;
-    if (_face && NSEqualSizes(_cacheFor, self.bounds.size) && _cacheMode == self.mode && _cacheLamp == self.lamp) return;
+    CGFloat pxNow = MAX(1, [self convertSizeToBacking:NSMakeSize(1, 1)].width);
+    if (_face && NSEqualSizes(_cacheFor, self.bounds.size) && _cacheMode == self.mode && _cacheLamp == self.lamp && _cachePx == pxNow) return;
+    _cachePx = pxNow;
     _cacheFor = self.bounds.size; _cacheMode = self.mode; _cacheLamp = self.lamp;
+    // Pages switch the lamp and the mode back and forth: keep each look once built, per size.
+    NSString *key = [NSString stringWithFormat:@"%.0fx%.0f-%d-%d-%.2f", _cacheFor.width, _cacheFor.height, _cacheMode, _cacheLamp,
+                     MAX(1, [self convertSizeToBacking:NSMakeSize(1, 1)].width)];   // pixel scale: window zoom and screen
+    if (!_memo) _memo = [NSMutableDictionary dictionary];
+    NSArray *hit = _memo[key];
+    if (hit) { _face = hit[0]; _over = hit[1]; return; }
+    if (_memo.count > 8) [_memo removeAllObjects];
     int mode = self.mode; BOOL lamp = self.lamp;
     CGFloat W = fr.size.width, H = fr.size.height, Rs = self.scaleR;
     NSPoint pv = NSMakePoint(W / 2, H * 0.60 - Rs);
@@ -858,6 +881,12 @@ static double GRPos(double gr) {      // labels 20 15 12 9 6 3 0 evenly spaced
 - (void)drawRect:(NSRect)dirty {
     (void)dirty;
     [self cache];
+    CGFloat px = MAX(1, [self convertSizeToBacking:NSMakeSize(1, 1)].width);
+    NSString *memoKey = [NSString stringWithFormat:@"%.0fx%.0f-%d-%d-%.2f", _cacheFor.width, _cacheFor.height, _cacheMode, _cacheLamp, px];
+    if (_face && _over && !_memo[memoKey]) {                 // render the drawing handlers once into bitmaps at the real pixel scale
+        _face = Rasterized(_face, px); _over = Rasterized(_over, px);
+        _memo[memoKey] = @[_face, _over];
+    }
     NSRect b = self.bounds, fr = self.faceRect;
     CGContextRef g = NSGraphicsContext.currentContext.CGContext;
     CGContextSaveGState(g); CGContextSetShadowWithColor(g, CGSizeMake(2, -4), 9, RGB(0, 0.7).CGColor);   // meter body on the panel
@@ -1272,50 +1301,149 @@ static void SegIcon(int kind, NSRect r, NSColor *c) {
 @end
 
 // ---- compressor transfer curve with the live operating point
+// Compressor display, laid out like the level display of FabFilter Pro-C 2: the last ~4 s scroll from
+// right to left — input level as a dark grey area, output as a light grey area with a light edge, gain
+// reduction as a red line hanging from the top — on one dB scale (0 at the top, -60 at the bottom),
+// with the threshold dashed. The transfer curve sits in a small window in the bottom-right corner on
+// the same scale, with a dot at the current level.
+#define TR_N 240                                       // history points, 60 per second
 @interface MKTransfer : MKScreen
-@property float inDb, grDb; @property BOOL live;
+@property float inDb, grDb; @property BOOL live, frozen;   // frozen: tests keep a demo history
+- (void)feedIn:(float)inDb out:(float)outDb gr:(float)gr live:(BOOL)live;
+- (void)clearHistory;
+- (void)demoFill;                                      // tests: speech-like history through the current curve
+@property (readonly) int historyCount;
 @end
-@implementation MKTransfer
+@implementation MKTransfer { float _in[TR_N], _out[TR_N], _gr[TR_N]; int _head, _count; double _acc, _last; float _mIn, _mOut, _mGr; }
+- (void)clearHistory { _count = 0; _head = 0; [self setNeedsDisplay:YES]; }
+- (int)historyCount { return _count; }
+- (void)demoFill {
+    chain_params *p = self.params ? self.params() : NULL; if (!p) return;
+    float t = p->comp_thr, ra = p->comp_ratio, k = p->comp_knee, mk = p->comp_makeup;
+    uint32_t seed = 7;
+    float env = -60;
+    for (int i = 0; i < TR_N; i++) {
+        seed = seed * 1664525u + 1013904223u;
+        float syl = sinf(i * 0.21f) * 0.5f + 0.5f, word = (i % 70) < 52 ? 1 : 0;   // syllables inside words, short pauses
+        float target = word ? -34 + 26 * syl + (float)(seed >> 28) - 6 : -58;
+        env = target > env ? env + (target - env) * 0.6f : env + (target - env) * 0.18f;
+        float o = env - t, gr = 0;
+        if (o > k / 2) gr = o * (1 - 1 / ra); else if (k > 0 && o > -k / 2) { float q = o + k / 2; gr = (1 - 1 / ra) * q * q / (2 * k); }
+        _in[i] = env; _gr[i] = gr; _out[i] = env - gr + mk;
+    }
+    _head = 0; _count = TR_N; self.inDb = env; self.grDb = _gr[TR_N - 1]; self.live = YES;
+    [self setNeedsDisplay:YES];
+}
+- (void)feedIn:(float)inDb out:(float)outDb gr:(float)gr live:(BOOL)live {
+    if (self.frozen) return;
+    double now = CACurrentMediaTime(), dt = _last > 0 ? fmin(now - _last, 0.5) : 0; _last = now;
+    self.inDb = inDb; self.grDb = gr; self.live = live;
+    // Silence keeps scrolling: the history moves on with empty points instead of being wiped.
+    if (!live) { inDb = outDb = -120; gr = 0; }
+    // the loudest value since the last point, so short peaks are not lost between points
+    _mIn = fmaxf(_mIn, inDb); _mOut = fmaxf(_mOut, outDb); _mGr = fmaxf(_mGr, gr);
+    _acc += dt;
+    if (_acc < 1 / 60.0) return;
+    for (int n = 0; _acc >= 1 / 60.0 && n < 30; n++, _acc -= 1 / 60.0) {
+        _in[_head] = _mIn; _out[_head] = _mOut; _gr[_head] = _mGr;
+        _head = (_head + 1) % TR_N; if (_count < TR_N) _count++;
+    }
+    _mIn = _mOut = -120; _mGr = 0;
+    [self setNeedsDisplay:YES];
+}
 - (void)drawContent:(NSRect)r {
     chain_params *p = self.params ? self.params() : NULL; if (!p) return;
-    NSRect pl = NSInsetRect(r, 10, 10);
-    for (int i = 1; i < 6; i++) {
-        [RGB(0xffffff, 0.045) setFill];
-        FillOver(NSMakeRect(pl.origin.x + pl.size.width * i / 6, pl.origin.y, 1, pl.size.height));
-        FillOver(NSMakeRect(pl.origin.x, pl.origin.y + pl.size.height * i / 6, pl.size.width, 1));
-    }
-    NSBezierPath *d = [NSBezierPath bezierPath];
-    [d moveToPoint:pl.origin]; [d lineToPoint:NSMakePoint(NSMaxX(pl), NSMaxY(pl))];
-    CGFloat dash[] = {3, 3}; [d setLineDash:dash count:2 phase:0]; [RGB(0xffffff, 0.12) setStroke]; [d stroke];
+    CGContextRef g = NSGraphicsContext.currentContext.CGContext;
+    NSRect box = NSInsetRect(r, 8, 8);
+    NSRect pl = NSMakeRect(box.origin.x, box.origin.y, box.size.width, box.size.height - 20);   // a strip on top for the read-outs
+    const float lo = -60;
+    CGFloat (^Y)(float) = ^CGFloat(float db) { return pl.origin.y + pl.size.height * (fmaxf(fminf(db, 0), lo) - lo) / -lo; };
     BOOL on = p->comp_on > 0.5f && p->on > 0.5f;
     float t = p->comp_thr, ra = p->comp_ratio, k = p->comp_knee;
+    // scale: lines every 12 dB, numbers on the right
+    for (int db = -12; db > lo; db -= 12) {
+        [RGB(0xffffff, 0.05) setFill]; FillOver(NSMakeRect(pl.origin.x, round(Y(db)), pl.size.width, 1));
+    }
+    // history, newest at the right edge
+    if (_count > 1) {
+        CGFloat step = pl.size.width / (TR_N - 1), x0 = NSMaxX(pl) - step * (_count - 1);
+        float *series[2] = {_in, _out};
+        for (int s = 0; s < 2; s++) {
+            NSBezierPath *area = [NSBezierPath bezierPath], *edge = [NSBezierPath bezierPath];
+            [area moveToPoint:NSMakePoint(x0, pl.origin.y)];
+            for (int i = 0; i < _count; i++) {
+                int idx = (_head - _count + i + TR_N) % TR_N;
+                NSPoint q = NSMakePoint(x0 + step * i, Y(series[s][idx]));
+                [area lineToPoint:q];
+                if (i == 0) [edge moveToPoint:q]; else [edge lineToPoint:q];
+            }
+            [area lineToPoint:NSMakePoint(NSMaxX(pl), pl.origin.y)]; [area closePath];
+            if (s == 0) { [RGB(0x3b3e42, on ? 0.95 : 0.6) setFill]; [area fill]; }
+            else if (on) {
+                [RGB(0xd8d3c4, 0.22) setFill]; [area fill];
+                [RGB(0xf4efe2, 0.85) setStroke]; edge.lineWidth = 1; [edge stroke];
+            }
+        }
+        if (on) {                                                         // gain reduction from the top, same dB per pixel
+            NSBezierPath *gl = [NSBezierPath bezierPath];
+            for (int i = 0; i < _count; i++) {
+                int idx = (_head - _count + i + TR_N) % TR_N;
+                NSPoint q = NSMakePoint(x0 + step * i, NSMaxY(pl) - pl.size.height * fminf(_gr[idx], -lo) / -lo);
+                if (i == 0) [gl moveToPoint:q]; else [gl lineToPoint:q];
+            }
+            CGContextSaveGState(g); CGContextSetShadowWithColor(g, CGSizeZero, 4, RGB(0xe0544a, 0.7).CGColor);
+            [RGB(0xe8574c, 1) setStroke]; gl.lineWidth = 1.6; [gl stroke];
+            CGContextRestoreGState(g);
+        }
+    }
+    for (int db = -12; db > lo; db -= 12)                                 // scale numbers over the graph
+        Text([NSString stringWithFormat:@"%d", db], NSMakePoint(NSMaxX(pl) - 2, Y(db) + 2), F(8, NSFontWeightSemibold), RGB(0xb9b4a6, 0.9), 2, 1);
+    // threshold
+    NSBezierPath *th = [NSBezierPath bezierPath];
+    [th moveToPoint:NSMakePoint(pl.origin.x, round(Y(t)) + 0.5)]; [th lineToPoint:NSMakePoint(NSMaxX(pl), round(Y(t)) + 0.5)];
+    CGFloat dash[] = {4, 3}; [th setLineDash:dash count:2 phase:0];
+    [RGB(0xefd9a3, on ? 0.55 : 0.2) setStroke]; [th stroke];
+    // transfer curve in the bottom-right corner, same scale
     float (^out)(float) = ^float(float i) {
         float o = i - t;
         if (o > k / 2) return i - o * (1 - 1 / ra);
         if (k > 0 && o > -k / 2) { float q = o + k / 2; return i - (1 - 1 / ra) * q * q / (2 * k); }
         return i;
     };
+    CGFloat ks = floor(fmin(pl.size.width, pl.size.height) * 0.42);
+    NSRect kr = NSMakeRect(NSMaxX(pl) - ks - 22, pl.origin.y + 4, ks, ks);
+    NSBezierPath *kb = [NSBezierPath bezierPathWithRoundedRect:kr xRadius:4 yRadius:4];
+    [RGB(0x0d0e0f, 0.88) setFill]; [kb fill]; [RGB(0xffffff, 0.12) setStroke]; kb.lineWidth = 1; [kb stroke];
+    NSRect ki = NSInsetRect(kr, 5, 5);
+    NSBezierPath *dg = [NSBezierPath bezierPath]; [dg moveToPoint:ki.origin]; [dg lineToPoint:NSMakePoint(NSMaxX(ki), NSMaxY(ki))];
+    CGFloat dd[] = {2, 3}; [dg setLineDash:dd count:2 phase:0]; [RGB(0xffffff, 0.12) setStroke]; [dg stroke];
     NSBezierPath *c = [NSBezierPath bezierPath];
-    for (int i = 0; i <= 120; i++) {
-        float in = -60 + 60 * i / 120.0f, o = on ? out(in) : in;
-        NSPoint q = NSMakePoint(pl.origin.x + pl.size.width * i / 120, pl.origin.y + pl.size.height * (o + 60) / 60);
+    for (int i = 0; i <= 60; i++) {
+        float in = lo + -lo * i / 60.0f, o = on ? out(in) : in;
+        NSPoint q = NSMakePoint(ki.origin.x + ki.size.width * i / 60, ki.origin.y + ki.size.height * (fmaxf(o, lo) - lo) / -lo);
         if (i == 0) [c moveToPoint:q]; else [c lineToPoint:q];
     }
-    CGContextRef g = NSGraphicsContext.currentContext.CGContext;
-    CGContextSaveGState(g); if (on) CGContextSetShadowWithColor(g, CGSizeZero, 5, RGB(0xefd9a3, 0.6).CGColor);
-    [(on ? kGold : kFaint) setStroke]; c.lineWidth = 2; [c stroke]; CGContextRestoreGState(g);
-    [RGB(0xefd9a3, 0.25) setFill]; FillOver(NSMakeRect(pl.origin.x + pl.size.width * (t + 60) / 60, pl.origin.y, 1, pl.size.height));
-    if (on && self.live && self.inDb > -60) {
+    CGContextSaveGState(g); if (on) CGContextSetShadowWithColor(g, CGSizeZero, 4, RGB(0xefd9a3, 0.6).CGColor);
+    [(on ? kGold : kFaint) setStroke]; c.lineWidth = 1.6; [c stroke]; CGContextRestoreGState(g);
+    if (on && self.live && self.inDb > lo) {
         float in = fminf(self.inDb, 0);
-        NSPoint q = NSMakePoint(pl.origin.x + pl.size.width * (in + 60) / 60, pl.origin.y + pl.size.height * (out(in) + 60) / 60);
-        CGContextSaveGState(g); CGContextSetShadowWithColor(g, CGSizeZero, 8, RGB(0xfff1c8, 1).CGColor);
-        [RGB(0xfff1c8, 1) setFill]; [[NSBezierPath bezierPathWithOvalInRect:NSMakeRect(q.x - 4, q.y - 4, 8, 8)] fill];
+        NSPoint q = NSMakePoint(ki.origin.x + ki.size.width * (in - lo) / -lo, ki.origin.y + ki.size.height * (fmaxf(out(in), lo) - lo) / -lo);
+        CGContextSaveGState(g); CGContextSetShadowWithColor(g, CGSizeZero, 6, RGB(0xfff1c8, 1).CGColor);
+        [RGB(0xfff1c8, 1) setFill]; [[NSBezierPath bezierPathWithOvalInRect:NSMakeRect(q.x - 3, q.y - 3, 6, 6)] fill];
         CGContextRestoreGState(g);
     }
-    if (on) Text([NSString stringWithFormat:@"GR %.1f dB", self.grDb > 0.05f ? -self.grDb : 0.0f], NSMakePoint(NSMaxX(pl) - 2, NSMaxY(pl) - 14), FM(12, NSFontWeightBold), self.grDb > 0.3f ? kAmber : kFaint, 2, 0.5);
-    Text([NSString stringWithFormat:@"%.0f dB · %.1f:1", t, ra], NSMakePoint(NSMaxX(pl) - 2, NSMaxY(pl) - 30), FM(10, NSFontWeightMedium), kDim, 2, 0.3);
-    Text(@"IN", NSMakePoint(NSMaxX(pl) - 2, pl.origin.y + 3), F(8.5, NSFontWeightSemibold), kFaint, 2, 1);
-    Text(@"OUT", NSMakePoint(pl.origin.x + 3, NSMaxY(pl) - 12), F(8.5, NSFontWeightSemibold), kFaint, 0, 1);
+    // read-outs: legend and gain reduction in the top strip, threshold and ratio in the curve window
+    [RGB(0xffffff, 0.06) setFill]; FillOver(NSMakeRect(box.origin.x, NSMaxY(pl), box.size.width, 1));
+    CGFloat ly = NSMaxY(box) - 14, lx = box.origin.x + 2;
+    NSArray *legend = @[@[@"IN", RGB(0x5a5d62, 1)], @[@"OUT", RGB(0xf4efe2, 0.9)], @[@"GR", RGB(0xe8574c, 1)]];
+    for (NSArray *l in legend) {
+        [(NSColor *)l[1] setFill]; FillOver(NSMakeRect(lx, ly + 4, 8, 3)); lx += 11;
+        Text(l[0], NSMakePoint(lx, ly), F(8.5, NSFontWeightSemibold), kDim, 0, 1);
+        lx += [(NSString *)l[0] sizeWithAttributes:@{NSFontAttributeName: F(8.5, NSFontWeightSemibold)}].width + 9;
+    }
+    Text(on ? [NSString stringWithFormat:@"GR %.1f dB", self.grDb > 0.05f ? -self.grDb : 0.0f] : @"OFF", NSMakePoint(NSMaxX(box) - 2, ly - 1),
+         FM(11, NSFontWeightBold), on && self.grDb > 0.3f ? RGB(0xe8574c, 1) : kFaint, 2, 0.5);
+    Text([NSString stringWithFormat:@"%.0f dB · %.1f:1", t, ra], NSMakePoint(ki.origin.x, NSMaxY(ki) - 9), FM(8.5, NSFontWeightMedium), kDim, 0, 0.3);
 }
 @end
 
@@ -1838,13 +1966,17 @@ static void PlugMove(chain_entry *e, int from, int to) {
 
 @interface MKSidebar : NSView
 @property (strong) NSArray<NSDictionary *> *rows;    // key, name, sub, icon, fx
-@property (copy) NSString *selected;
+@property (nonatomic, copy) NSString *selected;
 @property (strong) NSMutableDictionary<NSString *, NSNumber *> *levels;   // key -> dB
 @property (copy) void (^pick)(NSString *key);
+@property NSInteger draws;                       // tests: how many times it was drawn
 @end
 @implementation MKSidebar
 - (BOOL)isFlipped { return YES; }
+// The highlight must move with the click: before, the list showed it only on its next redraw (levels, app list).
+- (void)setSelected:(NSString *)s { if ([_selected isEqual:s]) return; _selected = [s copy]; [self setNeedsDisplay:YES]; }
 - (void)drawRect:(NSRect)r {
+    self.draws++;
     (void)r;
     NSRect b = self.bounds;
     [RGB(0x1b1c1e, 1) setFill]; FillOver(b);
@@ -1941,14 +2073,20 @@ static void SaveAppSpecMap(NSDictionary<NSString *, NSArray *> *m) {
         [parts addObject:[NSString stringWithFormat:@"%@,%@,%.0f", k, m[k][0], [m[k][1] doubleValue]]];
     mona_set_apps([parts componentsJoinedByString:@";"].UTF8String);
 }
+// Launch Services lookups are slow and an icon is a new object each time (the sidebar then redrew every
+// refresh): both are kept per bundle ID.
 static NSString *NameOfApp(NSString *bundle) {
+    static NSMutableDictionary *memo; if (!memo) memo = [NSMutableDictionary dictionary];
+    NSString *hit = memo[bundle]; if (hit) return hit;
     NSURL *u = [[NSWorkspace sharedWorkspace] URLForApplicationWithBundleIdentifier:bundle];
     NSString *n = u ? [[NSFileManager defaultManager] displayNameAtPath:u.path] : nil;
-    return n.length ? [n stringByDeletingPathExtension] : bundle;
+    return memo[bundle] = n.length ? [n stringByDeletingPathExtension] : bundle;
 }
 static NSImage *IconOfApp(NSString *bundle) {
+    static NSMutableDictionary *memo; if (!memo) memo = [NSMutableDictionary dictionary];
+    NSImage *hit = memo[bundle]; if (hit) return hit;
     NSURL *u = [[NSWorkspace sharedWorkspace] URLForApplicationWithBundleIdentifier:bundle];
-    return u ? [[NSWorkspace sharedWorkspace] iconForFile:u.path] : [NSImage new];
+    return memo[bundle] = u ? [[NSWorkspace sharedWorkspace] iconForFile:u.path] : [NSImage new];
 }
 static int CountFx(const chain_params *p) {
     if (p->on < 0.5f) return 0;
@@ -2003,6 +2141,7 @@ static void Row(NSArray<NSView *> *views, CGFloat x0, CGFloat x1, CGFloat yTop) 
 @property int fxTab;
 @property (strong) MKLed *toMic, *muteLed;
 @property (strong) NSView *setupView;
+@property (strong) NSArray<NSDictionary *> *lastApps;   // AudioApps(), refreshed off the main thread
 @property (strong) MKPanel *inPanel, *monPanel, *recPanel, *appsPanel, *toolsPanel;
 @property (strong) NSPopUpButton *inPop, *chPop, *mixPop, *monPop, *routePop;
 @property (strong) MKSeg *destSeg;
@@ -2224,7 +2363,13 @@ typedef struct { char target[256]; chain_entry e; } UndoStep;
             mona_set_routes(beforeR.UTF8String);
             [self pick:@"voice"];
             CHECK(self.toMic.hidden, "no TO MIC on the mic page");
+            [self.transfer demoFill];
+            int h0 = self.transfer.historyCount;
+            for (int i = 0; i < 4; i++) { [self.transfer feedIn:-120 out:-120 gr:0 live:NO]; usleep(20000); }
+            CHECK(h0 > 0 && self.transfer.historyCount == h0, "compressor history keeps scrolling through silence");
+            [self.side.layer displayIfNeeded];
             [self pick:@"setup"];
+            CHECK(self.side.layer.needsDisplay && [self.side.selected isEqual:@"setup"], "sidebar highlight redraws on the click");
             CHECK(!self.setupView.hidden && self.eqPanel.hidden && self.toMic.hidden && self.preset.hidden, "input & output page shows only its panels");
             CHECK([self P] == chain_find(&_f, "voice", false) && !chain_find(&_f, "setup", false), "input & output page makes no chain entry");
             double g0 = mona_gain();
@@ -2570,6 +2715,8 @@ static NSString *KnobHelp(NSString *key) {
     self.root.onLayout = ^{ [w layout]; };
     [self showTab:2];
     [self buildSetup];
+    __weak MonaSettings *wdev = self;
+    gDevicesChanged = ^{ [wdev fillSetup]; };
     __weak MonaSettings *wd = self;
     self.eqDef = [self defaultButtonIn:self.eqPanel what:@"эквалайзер (все полосы и срезы)" prefixes:^NSArray *{ return @[@"eq", @"hpf.", @"lpf."]; }];
     self.compDef = [self defaultButtonIn:self.compPanel what:@"компрессор" prefixes:^NSArray *{ return @[@"comp."]; }];
@@ -2758,10 +2905,36 @@ static NSString *KnobHelp(NSString *key) {
     self.routePop = [self popupIn:self.root action:@selector(pickRoute:)];
     self.routePop.toolTip = @"Где слышно программу на Маке: как обычно, или только на выбранном устройстве (например, в наушниках)";
 }
+// Audio devices for the Input & output page, cached: asking Core Audio goes to coreaudiod and took most of
+// a page switch. The cache is dropped when macOS reports a change in the device list.
+static mona_input gIns[32], gOuts[32];
+static int gNIns = -1, gNOuts = 0;
+static NSMutableDictionary<NSString *, NSString *> *gChanNames;
+static void (^gDevicesChanged)(void);
+static void DevicesLoad(void) {
+    if (gNIns >= 0) return;
+    static BOOL listening;
+    if (!listening) {
+        listening = YES;
+        AudioObjectPropertyAddress a = {kAudioHardwarePropertyDevices, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain};
+        AudioObjectAddPropertyListenerBlock(kAudioObjectSystemObject, &a, dispatch_get_main_queue(), ^(UInt32 n, const AudioObjectPropertyAddress *ad) {
+            (void)n; (void)ad; gNIns = -1; if (gDevicesChanged) gDevicesChanged();
+        });
+    }
+    gNIns = mona_list_inputs(gIns, 32); gNOuts = mona_list_outputs(gOuts, 32);
+    gChanNames = [NSMutableDictionary dictionary];
+}
+static NSString *ChanName(NSString *uid, int c) {
+    NSString *k = [NSString stringWithFormat:@"%@#%d", uid, c];
+    NSString *v = gChanNames[k];
+    if (!v) { char nm[128] = ""; mona_input_channel_name(uid.UTF8String, c, nm, sizeof nm); v = gChanNames[k] = [NSString stringWithUTF8String:nm]; }
+    return v;
+}
 - (void)fillSetup {
     mona_ui_poll();
     NSString *cur = [NSString stringWithUTF8String:mona_source_uid()];
-    mona_input ins[32]; int n = mona_list_inputs(ins, 32), chans = 0;
+    DevicesLoad();
+    mona_input *ins = gIns; int n = gNIns, chans = 0;
     [self.inPop removeAllItems];
     for (int i = 0; i < n; i++) {
         NSString *uid = [NSString stringWithUTF8String:ins[i].uid];
@@ -2773,7 +2946,7 @@ static NSString *KnobHelp(NSString *key) {
     [self.chPop removeAllItems];
     self.loopChannel = 0;
     for (int c = 1; c <= MAX(1, chans) && c <= 64; c++) {
-        char nm[128] = ""; if (chans > 1) mona_input_channel_name(cur.UTF8String, c, nm, sizeof nm);
+        const char *nm = chans > 1 ? ChanName(cur, c).UTF8String : "";
         if (!self.loopChannel && strcasestr(nm, "loop")) self.loopChannel = c;
         NSMenuItem *it = [self.chPop.menu addItemWithTitle:nm[0] ? [NSString stringWithFormat:@"%d — %s", c, nm] : [NSString stringWithFormat:@"%d", c] action:nil keyEquivalent:@""];
         it.tag = c; if (c == mona_channel()) [self.chPop selectItem:it];
@@ -2783,14 +2956,14 @@ static NSString *KnobHelp(NSString *key) {
     [self.mixPop addItemWithTitle:SS(@"Выкл.", @"Off")]; self.mixPop.lastItem.tag = 0;
     for (int c = 1; c <= chans && c <= 64; c++) {
         if (c == mona_channel()) continue;
-        char nm[128] = ""; mona_input_channel_name(cur.UTF8String, c, nm, sizeof nm);
+        const char *nm = ChanName(cur, c).UTF8String;
         NSMenuItem *it = [self.mixPop.menu addItemWithTitle:nm[0] ? [NSString stringWithFormat:@"%d — %s", c, nm] : [NSString stringWithFormat:@"%d", c] action:nil keyEquivalent:@""];
         it.tag = c;
     }
     [self.mixPop selectItemWithTag:mona_mix_channel()];
     if (self.mixPop.indexOfSelectedItem < 0) [self.mixPop selectItemAtIndex:0];
     self.mixPop.enabled = chans > 1;
-    mona_input outs[32]; int no = mona_list_outputs(outs, 32);
+    mona_input *outs = gOuts; int no = gNOuts;
     NSString *mon = [NSString stringWithUTF8String:mona_monitor()];
     [self.monPop removeAllItems];
     [self.monPop addItemWithTitle:SS(@"Выкл.", @"Off")]; self.monPop.lastItem.representedObject = @"";
@@ -3090,8 +3263,94 @@ static NSString *KnobHelp(NSString *key) {
     else NSBeep();
 }
 // Tests: time what a drag does (MONA_BENCH): the model and file side, then the redraw.
+static NSMutableDictionary<NSString *, NSNumber *> *gDrawT, *gDrawN;
+static void BenchHookDraw(Class c) {                    // tests: count and time drawRect: of one class
+    Method m = class_getInstanceMethod(c, @selector(drawRect:));
+    if (!m) return;
+    void (*orig)(id, SEL, NSRect) = (void (*)(id, SEL, NSRect))method_getImplementation(m);
+    NSString *name = NSStringFromClass(c);
+    IMP imp = imp_implementationWithBlock(^(id slf, NSRect r) {
+        double t0 = CACurrentMediaTime(); orig(slf, @selector(drawRect:), r);
+        gDrawT[name] = @(gDrawT[name].doubleValue + CACurrentMediaTime() - t0); gDrawN[name] = @(gDrawN[name].intValue + 1);
+    });
+    if (!class_addMethod(c, @selector(drawRect:), imp, method_getTypeEncoding(m))) method_setImplementation(m, imp);
+}
 - (void)bench {
     NSWindow *win = self.window;
+    {   // switching pages in the sidebar
+        NSString *app = nil;
+        for (NSDictionary *r in self.side.rows) if (![r[@"key"] isEqual:@"voice"] && ![r[@"key"] isEqual:@"setup"]) { app = r[@"key"]; break; }
+        NSArray *pages = app ? @[@"setup", @"voice", app, @"voice", @"setup", app] : @[@"setup", @"voice", @"setup", @"voice"];
+        gDrawT = [NSMutableDictionary dictionary]; gDrawN = [NSMutableDictionary dictionary];
+        for (NSString *cn in @[@"MKPanel", @"MKKnob", @"MKVU", @"MKFxViz", @"MKMeter", @"MKSidebar",  @"MKEQ", @"MKLed", @"MKRoot", @"MKTransfer", @"MKChain", @"MKPlugs", @"MKPush", @"MKSeg", @"MKScreen", @"NSTextField", @"NSPopUpButton", @"NSButton", @"NSControl", @"NSView"])
+            if (NSClassFromString(cn)) BenchHookDraw(NSClassFromString(cn));
+        const char *bs = getenv("MONA_BENCH_SIZE"); int bw = 0, bh = 0;
+        if (bs && sscanf(bs, "%dx%d", &bw, &bh) == 2) { [win setContentSize:NSMakeSize(bw, bh)]; [win displayIfNeeded]; }
+        fprintf(stderr, "window %.0fx%.0f, backing x%.0f\n", win.contentView.bounds.size.width, win.contentView.bounds.size.height, win.backingScaleFactor);
+        if (getenv("MONA_BENCH_LOOP")) {                              // for a profiler: switch pages over and over, then quit
+            double t0 = CACurrentMediaTime();
+            for (int i = 0; i < 400; i++) { [self pick:pages[i % pages.count]]; [win displayIfNeeded]; [CATransaction flush]; }
+            fprintf(stderr, "loop: %.1f ms per switch\n", (CACurrentMediaTime() - t0) / 400 * 1e3);
+            return;
+        }
+        for (int i = 0; i < 3; i++) {
+            double t0 = CACurrentMediaTime(); [win displayIfNeeded]; [CATransaction flush];
+            fprintf(stderr, "idle frame (nothing changed) %.1f ms\n", (CACurrentMediaTime() - t0) * 1e3);
+        }
+        for (NSString *pg in pages) {
+            double t0 = CACurrentMediaTime();
+            [self pick:pg];
+            double t1 = CACurrentMediaTime();
+            [gDrawT removeAllObjects]; [gDrawN removeAllObjects];
+            [win displayIfNeeded]; [CATransaction flush];
+            double t2 = CACurrentMediaTime();
+            NSMutableString *who = [NSMutableString string];
+            for (NSString *k in [gDrawT keysSortedByValueUsingSelector:@selector(compare:)].reverseObjectEnumerator)
+                [who appendFormat:@" %@ x%d %.1f;", k, gDrawN[k].intValue, gDrawT[k].doubleValue * 1e3];
+            fprintf(stderr, "page %-22s pick %6.1f ms, draw %6.1f ms:%s\n", pg.UTF8String, (t1 - t0) * 1e3, (t2 - t1) * 1e3, who.UTF8String);
+        }
+        for (NSString *pg in pages) {                                  // the full cost of drawing a page, at Retina scale
+            [self pick:pg];
+            NSView *rv = win.contentView; NSRect b = rv.bounds;
+            NSBitmapImageRep *rep = [[NSBitmapImageRep alloc] initWithBitmapDataPlanes:NULL pixelsWide:(NSInteger)b.size.width * 2 pixelsHigh:(NSInteger)b.size.height * 2
+                bitsPerSample:8 samplesPerPixel:4 hasAlpha:YES isPlanar:NO colorSpaceName:NSDeviceRGBColorSpace bytesPerRow:0 bitsPerPixel:0];
+            rep.size = b.size;
+            double t0 = CACurrentMediaTime(); [rv cacheDisplayInRect:b toBitmapImageRep:rep];
+            fprintf(stderr, "full draw %-22s %6.1f ms\n", pg.UTF8String, (CACurrentMediaTime() - t0) * 1e3);
+        }
+        {   // where the time goes: each view drawn alone (without its subviews), summed by class
+            [self pick:@"voice"];
+            NSMutableDictionary<NSString *, NSNumber *> *tm = [NSMutableDictionary dictionary], *cnt = [NSMutableDictionary dictionary];
+            NSMutableArray *stack = [NSMutableArray arrayWithObject:win.contentView];
+            while (stack.count) {
+                NSView *v = stack.lastObject; [stack removeLastObject];
+                [stack addObjectsFromArray:v.subviews];
+                if (v.hidden || v.bounds.size.width < 1 || v.bounds.size.height < 1) continue;
+                NSBitmapImageRep *rep = [[NSBitmapImageRep alloc] initWithBitmapDataPlanes:NULL pixelsWide:(NSInteger)ceil(v.bounds.size.width * 2) pixelsHigh:(NSInteger)ceil(v.bounds.size.height * 2)
+                    bitsPerSample:8 samplesPerPixel:4 hasAlpha:YES isPlanar:NO colorSpaceName:NSDeviceRGBColorSpace bytesPerRow:0 bitsPerPixel:0];
+                rep.size = v.bounds.size;
+                NSGraphicsContext *g = [NSGraphicsContext graphicsContextWithBitmapImageRep:rep];
+                double t0 = CACurrentMediaTime();
+                [NSGraphicsContext saveGraphicsState]; [NSGraphicsContext setCurrentContext:g];
+                if (v.isFlipped) { CGContextTranslateCTM(g.CGContext, 0, v.bounds.size.height); CGContextScaleCTM(g.CGContext, 1, -1); }
+                [v drawRect:v.bounds];
+                [NSGraphicsContext restoreGraphicsState];
+                NSString *c = NSStringFromClass(v.class);
+                tm[c] = @(tm[c].doubleValue + CACurrentMediaTime() - t0); cnt[c] = @(cnt[c].intValue + 1);
+            }
+            for (NSString *c in [tm keysSortedByValueUsingSelector:@selector(compare:)].reverseObjectEnumerator)
+                if (tm[c].doubleValue > 0.002) fprintf(stderr, "  by class %-16s x%-3d %6.1f ms\n", c.UTF8String, cnt[c].intValue, tm[c].doubleValue * 1e3);
+        }
+        double t0 = CACurrentMediaTime(); [self fillSetup]; fprintf(stderr, "  fillSetup %.1f ms\n", (CACurrentMediaTime() - t0) * 1e3);
+        t0 = CACurrentMediaTime(); [self fillTargets]; fprintf(stderr, "  fillTargets %.1f ms\n", (CACurrentMediaTime() - t0) * 1e3);
+        t0 = CACurrentMediaTime(); [self fillTargets]; fprintf(stderr, "  fillTargets again %.1f ms\n", (CACurrentMediaTime() - t0) * 1e3);
+        if (@available(macOS 14.2, *)) { t0 = CACurrentMediaTime(); (void)AudioApps(); fprintf(stderr, "    AudioApps %.1f ms\n", (CACurrentMediaTime() - t0) * 1e3); }
+        t0 = CACurrentMediaTime(); (void)AppSpecMap(); fprintf(stderr, "    AppSpecMap %.1f ms\n", (CACurrentMediaTime() - t0) * 1e3);
+        t0 = CACurrentMediaTime(); [self layout]; fprintf(stderr, "  layout %.1f ms\n", (CACurrentMediaTime() - t0) * 1e3);
+        t0 = CACurrentMediaTime(); [self sync]; fprintf(stderr, "  sync %.1f ms\n", (CACurrentMediaTime() - t0) * 1e3);
+        t0 = CACurrentMediaTime(); [self applyRTA]; fprintf(stderr, "  applyRTA %.1f ms\n", (CACurrentMediaTime() - t0) * 1e3);
+        t0 = CACurrentMediaTime(); mona_ui_poll(); fprintf(stderr, "  mona_ui_poll %.1f ms\n", (CACurrentMediaTime() - t0) * 1e3);
+    }
     MKKnob *k = nil; for (MKKnob *x in self.knobs) if ([x.key isEqual:@"comp.thr"]) k = x;
     double tSet = 0, tDraw = 0, worst = 0;
     for (int i = 0; i < 60; i++) {
@@ -3250,6 +3509,7 @@ static NSString *PluginStatePath(uint32_t pid) { char p[1200]; ph_state_path(pid
 - (void)pick:(NSString *)k {
     if (self.target && [self P]->eq_solo != 0) { [self P]->eq_solo = 0; _dirty = YES; }
     [self flush];
+    if (![self.target isEqual:k]) [self.transfer clearHistory];   // the history belongs to the page it was recorded on
     self.target = k; self.side.selected = k;
     BOOL voice = [k isEqual:@"voice"], setup = [k isEqual:@"setup"];
     self.heading.stringValue = setup ? SS(@"Вход и выход", @"Input & output") : voice ? SS(@"Микрофон", @"Microphone") : NameOfApp(k);
@@ -3295,7 +3555,8 @@ static NSString *AppSub(NSString *b, BOOL playing, NSDictionary *spec) {
     [rows addObject:@{@"key": @"setup", @"name": SS(@"Вход и выход", @"Input & output"), @"sub": [NSString stringWithUTF8String:mona_device()].length ? [NSString stringWithUTF8String:mona_device()] : SS(@"микрофон не выбран", @"no microphone"),
                       @"icon": setupIcon, @"section": SS(@"Mona", @"Mona")}];
     [rows addObject:@{@"key": @"voice", @"name": SS(@"Микрофон", @"Microphone"), @"sub": SS(@"голос", @"voice"), @"icon": micIcon, @"section": SS(@"Голос", @"Voice")}];
-    if (@available(macOS 14.2, *)) for (NSDictionary *e in AudioApps()) {
+    if (@available(macOS 14.2, *)) if (!self.lastApps) self.lastApps = AudioApps();
+    for (NSDictionary *e in self.lastApps) {
         NSString *b = e[@"bundle"];
         if (!b.length || [seen containsObject:b]) continue;
         [seen addObject:b];
@@ -3327,7 +3588,16 @@ static NSString *AppSub(NSString *b, BOOL playing, NSDictionary *spec) {
         _lastPoll = now;
         if (mona_chains_mtime() != _mtime && !_dirty) { [self reload]; [self sync]; }
     }
-    if (now - _lastList > 3) { _lastList = now; [self fillTargets]; }
+    if (now - _lastList > 3) {                       // the app list asks coreaudiod (~12 ms): not on the main thread
+        _lastList = now;
+        if (@available(macOS 14.2, *)) {
+            __weak MonaSettings *wl = self;
+            dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+                NSArray *apps = AudioApps();
+                dispatch_async(dispatch_get_main_queue(), ^{ wl.lastApps = apps; [wl fillTargets]; });
+            });
+        } else [self fillTargets];
+    }
     if (self.window.visible && self.window.occlusionState & NSWindowOcclusionStateVisible) mm_ui_alive();
     if (NSEvent.pressedMouseButtons == 0 && self.pendingCfg.count) [self flushUI];
     if (!self.setupView.hidden) {
@@ -3377,7 +3647,13 @@ static NSString *AppSub(NSString *b, BOOL playing, NSDictionary *spec) {
     self.outLabel.stringValue = outDb > -90 ? [NSString stringWithFormat:@"OUTPUT  %.1f dB", outDb] : @"OUTPUT  —";
     self.compGR.value = cgr; self.dsGR.value = dgr;
     self.gateOpen.on = [self P]->gate_on > 0.5f && gate > 0.5f && inDb > -90;
-    self.transfer.inDb = cin; self.transfer.grDb = cgr; self.transfer.live = voice; [self.transfer setNeedsDisplay:YES];
+    {   // compressor display: voice has the detector level; an app only its output, so its input is worked back
+        chain_params *cp = [self P];
+        float mk = cp->comp_on > 0.5f ? cp->comp_makeup : 0, cIn, cOut; BOOL cLive;
+        if (voice) { cIn = cin; cOut = cin - cgr + mk; cLive = mm && ns - mm->t < 400000000ull && cin > -119; }
+        else { cOut = outDb; cIn = outDb + cgr - mk; cLive = outDb > -119; }
+        [self.transfer feedIn:cIn out:cOut gr:cgr live:cLive];
+    }
     self.vu.target = self.vu.mode == 0 ? tgr : (outDb > -90 ? outDb + 15 : -40);       // 0 VU ≈ -15 dBFS peak
     static double lastStep;
     double dt = lastStep > 0 ? fmin(fmax(now - lastStep, 1 / 240.0), 0.05) : 1 / 60.0; lastStep = now;
@@ -3484,6 +3760,9 @@ int mona_settings_main(const char *target) {
         });
         if (getenv("MONA_SELFTEST")) dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.0 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
             exit([gSettings selfTest] ? 0 : 1);
+        });
+        if (getenv("MONA_SNAPSHOT_COMPDEMO")) dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.1 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            gSettings.transfer.frozen = YES; [gSettings.transfer demoFill];
         });
         const char *hov = getenv("MONA_SNAPSHOT_HOVER");      // tests: show one knob as if the mouse were over it
         if (hov) dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.2 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
