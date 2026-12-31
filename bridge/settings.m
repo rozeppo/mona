@@ -1306,6 +1306,7 @@ static void SegIcon(int kind, NSRect r, NSColor *c) {
 // reduction as a red line hanging from the top — on one dB scale (0 at the top, -60 at the bottom),
 // with the threshold dashed. The transfer curve sits in a small window in the bottom-right corner on
 // the same scale, with a dot at the current level.
+static BOOL gDemoSignal;                               // tests: snapshots show a speech-like signal on every meter
 #define TR_N 240                                       // history points, 60 per second
 @interface MKTransfer : MKScreen
 @property float inDb, grDb; @property BOOL live, frozen;   // frozen: tests keep a demo history
@@ -3638,6 +3639,14 @@ static NSString *AppSub(NSString *b, BOOL playing, NSDictionary *spec) {
         }
         if (sideDirty) [self.side setNeedsDisplay:YES];
     }
+    if (gDemoSignal && voice) {                                     // tests: one made-up moment of speech, the same on every meter
+        chain_params *dp = [self P];
+        cgr = self.transfer.grDb; inDb = self.transfer.inDb + 2; cin = self.transfer.inDb;
+        outDb = inDb - cgr + (dp->comp_on > 0.5f ? dp->comp_makeup : 0) - 1.5f;
+        tgr = dp->tube_model >= 1 ? 4.5f : 0; dgr = dp->ds_on > 0.5f ? 2.5f : 0; gate = 1;
+        if (fabsf([self.side.levels[@"voice"] floatValue] - outDb) > 0.1f) { self.side.levels[@"voice"] = @(outDb); [self.side setNeedsDisplay:YES]; }
+        [self demoSpectrum];
+    }
     BOOL dynMoved = NO;                                            // dynamic EQ bands moving right now
     for (int b = 0; b < 6; b++) if (fabsf(dyn[b] - _eqDyn[b]) > 0.05f) { _eqDyn[b] = dyn[b]; dynMoved = YES; }
     if (dynMoved) [self.eq setNeedsDisplay:YES];
@@ -3659,7 +3668,22 @@ static NSString *AppSub(NSString *b, BOOL playing, NSDictionary *spec) {
     double dt = lastStep > 0 ? fmin(fmax(now - lastStep, 1 / 240.0), 0.05) : 1 / 60.0; lastStep = now;
     [self.vu step:dt];
     static double lastSpec;                                        // the spectrum keeps its 60 Hz smoothing
-    if (voice && mm && ns - mm->t < 400000000ull && now - lastSpec >= 1 / 62.0) { lastSpec = now; [self spectrum:mm]; }
+    if (!gDemoSignal && voice && mm && ns - mm->t < 400000000ull && now - lastSpec >= 1 / 62.0) { lastSpec = now; [self spectrum:mm]; }
+}
+- (void)demoSpectrum {                                             // tests: a voice spectrum after the high-pass, as the analyser shows it
+    BOOL pre = [[NSUserDefaults standardUserDefaults] integerForKey:@"eqRTA"] == 1;
+    for (int i = 0; i < 256; i++) {
+        double f = 20 * pow(1000, (i + 0.5) / 256.0);
+        double db = -40 - 2.2 * fabs(log2(f / 900));                                   // broad body of the voice
+        double hp = pre ? 55 : 110;                                                    // PRE: only the mic's own roll-off
+        if (f < hp) db -= 22 * log2(hp / f);                                           // high-pass below ~100 Hz
+        if (f < 2500) db += 5 * cos(2 * M_PI * f / 140) * (1 - f / 2500);              // harmonics of a ~140 Hz voice
+        db += 4 * exp(-pow(log2(f / 3200), 2) * 6);                                    // presence
+        if (f > 7000) db -= 14 * log2(f / 7000);                                       // top end falls away
+        db += 1.5 * sin(i * 1.7) * sin(i * 0.31);                                      // a little roughness
+        _spec[i] = (float)db; _hold[i] = (float)(db + 4 + 2 * sin(i * 0.9));
+    }
+    [self.eq setNeedsDisplay:YES];
 }
 - (void)spectrum:(const mona_meters *)mm {
     static float buf[4096], re[2048], im[2048], mag[2048];
@@ -3761,8 +3785,8 @@ int mona_settings_main(const char *target) {
         if (getenv("MONA_SELFTEST")) dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.0 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
             exit([gSettings selfTest] ? 0 : 1);
         });
-        if (getenv("MONA_SNAPSHOT_COMPDEMO")) dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.1 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-            gSettings.transfer.frozen = YES; [gSettings.transfer demoFill];
+        if (getenv("MONA_SNAPSHOT_DEMO") || getenv("MONA_SNAPSHOT_COMPDEMO")) dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.1 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            gSettings.transfer.frozen = YES; [gSettings.transfer demoFill]; gDemoSignal = YES;
         });
         const char *hov = getenv("MONA_SNAPSHOT_HOVER");      // tests: show one knob as if the mouse were over it
         if (hov) dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.2 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
