@@ -1131,7 +1131,7 @@ static double BandMagCS(const chain_bandf *f, double c1, double s1, double c2, d
     [self addTrackingArea:_ta];
 }
 - (CGFloat)stripH { return self.piano ? 30 : 20; }
-- (NSRect)plot { NSRect b = self.bounds; CGFloat s = [self stripH]; return NSMakeRect(10, s, b.size.width - 76, b.size.height - s - 10); }
+- (NSRect)plot { NSRect b = self.bounds; CGFloat s = [self stripH]; return NSMakeRect(10, s, b.size.width - 20, b.size.height - s - 10); }   // the same margin on both sides; the scales lie over the display, as in Pro-Q 3
 - (double)zoomLo { return _f0; }
 - (double)zoomHi { return _f1; }
 - (CGFloat)xOf:(double)hz { NSRect p = self.plot; return p.origin.x + log(hz / _f0) / log(_f1 / _f0) * p.size.width; }
@@ -1264,21 +1264,8 @@ static int FreeBand(const chain_params *p) { for (int b = 0; b < CHAIN_BANDS; b+
     for (float db = -R + stp; db < R - 0.01f; db += stp) {
         CGFloat y = round([self yOf:db]);
         [RGB(0xffffff, fabsf(db) < 0.01f ? 0.11 : 0.04) setFill]; FillOver(NSMakeRect(pl.origin.x, y, pl.size.width, 1));
-        Text(fabsf(db) < 0.01f ? @"0" : [NSString stringWithFormat:@"%+g", db], NSMakePoint(NSMaxX(pl) + 26, y - 5), gf, RGB(0xd9c07a, 0.85), 2, 0);
     }
-    BOOL ana = (self.showSpec && self.spec) || (self.showPre && self.pre);
-    if (ana) {
-        int as = self.anaRange > 90 ? 20 : 10;
-        for (int db = -as; db > -self.anaRange; db -= as)
-            Text([NSString stringWithFormat:@"%d", db], NSMakePoint(NSMaxX(pl) + 60, [self specY:db] - 5), FM(8.5, NSFontWeightMedium), RGB(0x8a9196, 0.75), 2, 0);
-    }
-    // range button in the top-right corner
-    NSString *rt = [NSString stringWithFormat:@"%g dB", self.range > 0 ? self.range : 12];
-    NSSize rs = [rt sizeWithAttributes:@{NSFontAttributeName: F(9, NSFontWeightBold)}];
-    _rangeHit = NSMakeRect(NSMaxX(pl) + 30 - rs.width - 14, NSMaxY(pl) - 6, rs.width + 14, 15);
-    NSBezierPath *rb = [NSBezierPath bezierPathWithRoundedRect:_rangeHit xRadius:3 yRadius:3];
-    [RGB(0xffffff, 0.06) setFill]; [rb fill];
-    Text([rt stringByAppendingString:@" ▾"], NSMakePoint(NSMidX(_rangeHit), _rangeHit.origin.y + 2), F(9, NSFontWeightBold), RGB(0xd9c07a, 1), 1, 0);
+    [self drawScales:R plot:pl];                                        // under the spectrum, curves and dots, as in Pro-Q 3
     // analyser: pre as a dark area, post as a cool filled spectrum with a light edge, the external one as an orange line
     CGContextSaveGState(g); CGContextClipToRect(g, pl);
     NSBezierPath *(^specPath)(const float *, BOOL) = ^NSBezierPath *(const float *v, BOOL closed) {
@@ -1421,9 +1408,33 @@ static int FreeBand(const chain_params *p) { for (int b = 0; b < CHAIN_BANDS; b+
     // the value display next to the dot under the mouse (or being dragged), with its quick buttons
     int s = _drag >= 0 ? _drag : _hover >= 0 ? _hover : _boxBand;
     _boxRect = NSZeroRect;
+    [self drawRangeButton:pl];                                          // over the curves, under the value display
     if (s >= 0 && !grab && (BandOn(p, s) > 0.5f || s == self.sel)) [self drawBox:s p:p plot:pl];
     [self drawStrip:p plot:pl];
     _rCache = 0;
+}
+// gold EQ scale and grey analyser scale inside the right edge of the display, the range button above them
+- (void)drawScales:(float)R plot:(NSRect)pl {
+    NSFont *gf = FM(9, NSFontWeightMedium), *af = FM(8.5, NSFontWeightMedium);
+    CGFloat xa = NSMaxX(pl) - 4, xg = xa - 30;
+    float stp = R <= 3 ? 1 : R <= 6 ? 2 : R <= 12 ? 3 : 6;
+    CGFloat top = NSMaxY(pl) - 24;                                       // below the range button
+    for (float db = -R + stp; db < R - 0.01f; db += stp) if ([self yOf:fabsf(db)] + 6 < top)   // in pairs, so the scale stays symmetric
+        Text(fabsf(db) < 0.01f ? @"0" : [NSString stringWithFormat:@"%+g", db], NSMakePoint(xg, round([self yOf:db]) - 5), gf, RGB(0xd9c07a, 0.85), 2, 0);
+    if ((self.showSpec && self.spec) || (self.showPre && self.pre)) {
+        int as = self.anaRange > 90 ? 20 : 10;
+        for (int db = -as; db > -self.anaRange; db -= as)
+            if ([self specY:db] + 6 < top) Text([NSString stringWithFormat:@"%d", db], NSMakePoint(xa, [self specY:db] - 5), af, RGB(0x8a9196, 0.75), 2, 0);
+    }
+}
+- (void)drawRangeButton:(NSRect)pl {
+    CGFloat xa = NSMaxX(pl) - 4;
+    NSString *rt = [NSString stringWithFormat:@"%g dB", self.range > 0 ? self.range : 12];
+    NSSize rs = [rt sizeWithAttributes:@{NSFontAttributeName: F(9, NSFontWeightBold)}];
+    _rangeHit = NSMakeRect(xa - rs.width - 14, NSMaxY(pl) - 19, rs.width + 14, 15);
+    NSBezierPath *rb = [NSBezierPath bezierPathWithRoundedRect:_rangeHit xRadius:3 yRadius:3];
+    [RGB(0x101214, 0.85) setFill]; [rb fill]; [RGB(0xffffff, 0.07) setFill]; [rb fill];
+    Text([rt stringByAppendingString:@" ▾"], NSMakePoint(NSMidX(_rangeHit), _rangeHit.origin.y + 2), F(9, NSFontWeightBold), RGB(0xd9c07a, 1), 1, 0);
 }
 - (void)drawStrip:(chain_params *)p plot:(NSRect)pl {
     // the scale strip: piano keys or the frequency under the mouse

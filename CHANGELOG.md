@@ -18,6 +18,7 @@
   - **Value display next to the dot:** bypass lamp, shape, hold-to-solo (drag sideways to move the band), delete, band menu.
   - **Band card:** shape and slope pickers, stereo placement, Auto threshold, previous / next band, delete.
   - **Band menu:** shapes with pictures, slope, placement, make dynamic / static, auto threshold, bypass dynamics, invert gain, gain-Q.
+  - **Symmetric display:** the graph reaches the frame on both sides; the gold and grey scales and the range button lie over its right edge (labels in ± pairs), as in Pro-Q 3. The frequency scale runs 5 Hz – 30 kHz with both ends labelled.
   - **Scale and zoom:** display range ±3 / 6 / 12 / 30 dB, still opening up by itself. Drag the frequency scale to zoom and move, double-click it to reset. The frequency under the mouse shows on the scale.
   - **Piano display:** an 88-key keyboard with a dot per band; click it to snap the band to the note, drag to move in notes; notes also show in the value display.
 - Analyser, Pro-Q 3 style:
