@@ -282,7 +282,7 @@ static OSStatus src_proc(AudioObjectID dev, const AudioTimeStamp *now, const Aud
         mm->tube_gr = vc->tube ? gB.vst.tube.lastGrDb : 0;
         mm->ds_gr = vc->ds ? gB.vst.dsGrDb : 0;
         mm->gate = vc->gate ? gB.vst.gGain : 1;
-        for (int b = 0; b < MM_BANDS; b++) mm->eq_dyn[b] = vc->dyn[b] ? gB.vst.bDyn[b] : 0;
+        for (int b = 0; b < MM_BANDS; b++) { mm->eq_dyn[b] = vc->dyn[b] ? gB.vst.bDyn[b] : 0; mm->eq_lvl[b] = vc->dyn[b] ? 20.0f * log10f(gB.vst.bEnv[b] + 1e-9f) : -120; }
         mm->t = mm_now();
     }
     return noErr;

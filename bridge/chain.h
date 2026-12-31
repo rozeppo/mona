@@ -28,7 +28,8 @@ typedef struct {
     float hpf_on, hpf_hz, hpf_slope;              // slope 6 … 96 dB per octave, 144 = brickwall
     float lpf_on, lpf_hz, lpf_slope;
     float eq_on[CHAIN_BANDS], eq_hz[CHAIN_BANDS], eq_db[CHAIN_BANDS], eq_q[CHAIN_BANDS], eq_type[CHAIN_BANDS];   // EQ_*
-    float eq_range[CHAIN_BANDS], eq_thr[CHAIN_BANDS], eq_att[CHAIN_BANDS], eq_rel[CHAIN_BANDS];   // dynamic: dB (0 = static), dBFS, ms, ms
+    float eq_range[CHAIN_BANDS], eq_thr[CHAIN_BANDS];   // dynamic: dB (0 = static), dBFS. Attack / release follow the program, as in Pro-Q 3
+                                                  // (old eqN.att / eqN.rel lines in chains.conf are skipped)
     float eq_slope[CHAIN_BANDS];                  // dB per octave, 6 … 96, 144 = brickwall (cuts)
     float eq_gq[CHAIN_BANDS];                     // gain-Q interaction (bell): Q narrows as the gain grows
     float eq_auto[CHAIN_BANDS];                   // dynamic: threshold, attack and release follow the band's own signal
@@ -36,6 +37,7 @@ typedef struct {
     float eq_place[CHAIN_BANDS];                  // EQ_STEREO / LEFT / RIGHT / MID / SIDE (stereo chains)
     float eq_act[CHAIN_BANDS];                    // 0 = bypassed (the band stays on the display); eq_on 0 = a free band
     float eq_solo;                                // 1..24: hear only that band (set by the window while held)
+    float eq_sololvl;                             // solo listening level, dB (dragging the solo button up / down, as in Pro-Q 3)
     float eq_scale, eq_autogain, eq_natural;      // gain scale of all bands (%), level compensation 0/1, analog-matched bells and shelves 0/1
     float ds_on, ds_hz, ds_thr;                   // de-esser: band edge (Hz), threshold (dBFS)
     float comp_on, comp_thr, comp_ratio, comp_att, comp_rel, comp_knee, comp_makeup;      // dB, x:1, ms, ms, dB, dB
@@ -45,7 +47,7 @@ typedef struct {
     float cho_on, cho_rate, cho_depth, cho_fb, cho_mix;          // Hz, ms, 0..0.9, 0..1
     float dly_on, dly_ms, dly_fb, dly_tone, dly_mix;             // ms, 0..0.95, Hz (low-pass on the repeats), 0..1
     float rev_on, rev_size, rev_damp, rev_pre, rev_mix;          // 0..1, 0..1, ms, 0..1
-    float out_db, out_inv, out_pan;               // output level, phase invert 0/1, balance -1..1 (stereo)
+    float out_db, out_inv, out_pan, out_panms;    // output level, phase invert 0/1, balance -1..1 (stereo); panms 1: pan is mid / side (- more mid, + more side), as in Pro-Q 3
     float vol, mute;                              // app on the Mac's output: 0..2 (1 = as the app plays), mute 0/1; not part of the chain
 } chain_params;
 
@@ -61,8 +63,7 @@ static const chain_key kChainKeys[] = {
     CK("eq" #n ".on", eq_on[i], 0, 1, 0), CK("eq" #n ".hz", eq_hz[i], 5, 30000, hz), CK("eq" #n ".db", eq_db[i], -30, 30, db), \
     CK("eq" #n ".q", eq_q[i], 0.025f, 40, q), CK("eq" #n ".type", eq_type[i], 0, EQ_TYPES - 1, ty), \
     CK("eq" #n ".range", eq_range[i], -30, 30, 0), CK("eq" #n ".thr", eq_thr[i], -60, 0, -30), \
-    CK("eq" #n ".att", eq_att[i], 0.5f, 500, 15), CK("eq" #n ".rel", eq_rel[i], 5, 5000, 160), \
-    CK("eq" #n ".slope", eq_slope[i], 6, EQ_BRICKWALL, 12), CK("eq" #n ".gq", eq_gq[i], 0, 1, 0), \
+        CK("eq" #n ".slope", eq_slope[i], 6, EQ_BRICKWALL, 12), CK("eq" #n ".gq", eq_gq[i], 0, 1, 0), \
     CK("eq" #n ".auto", eq_auto[i], 0, 1, 0), CK("eq" #n ".dynoff", eq_dynoff[i], 0, 1, 0), \
     CK("eq" #n ".place", eq_place[i], 0, EQ_PLACES - 1, EQ_STEREO), CK("eq" #n ".act", eq_act[i], 0, 1, 1)
     EQB(1, 0, 180, 2.5f, 0.707f, EQ_LOWSHELF), EQB(2, 1, 400, -3, 1.2f, EQ_BELL), EQB(3, 2, 1500, 0, 1, EQ_BELL),
@@ -73,7 +74,7 @@ static const chain_key kChainKeys[] = {
     EQB(16, 15, 1200, 0, 1, EQ_BELL), EQB(17, 16, 2500, 0, 1, EQ_BELL), EQB(18, 17, 4000, 0, 1, EQ_BELL),
     EQB(19, 18, 6000, 0, 1, EQ_BELL), EQB(20, 19, 9000, 0, 1, EQ_BELL), EQB(21, 20, 12000, 0, 1, EQ_BELL),
     EQB(22, 21, 60, 0, 1, EQ_BELL), EQB(23, 22, 900, 0, 1, EQ_BELL), EQB(24, 23, 3000, 0, 1, EQ_BELL),
-    CK("eq.solo", eq_solo, 0, CHAIN_BANDS, 0),
+    CK("eq.solo", eq_solo, 0, CHAIN_BANDS, 0), CK("eq.sololvl", eq_sololvl, -24, 24, 0),
     CK("eq.scale", eq_scale, 0, 200, 100), CK("eq.autogain", eq_autogain, 0, 1, 0), CK("eq.natural", eq_natural, 0, 1, 0),
     CK("deess.on", ds_on, 0, 1, 0), CK("deess.hz", ds_hz, 3000, 12000, 5500), CK("deess.thr", ds_thr, -60, 0, -24.437f),
     CK("comp.on", comp_on, 0, 1, 0), CK("comp.thr", comp_thr, -60, 0, -22), CK("comp.ratio", comp_ratio, 1, 20, 3),
@@ -87,7 +88,7 @@ static const chain_key kChainKeys[] = {
     CK("delay.tone", dly_tone, 800, 20000, 6000), CK("delay.mix", dly_mix, 0, 1, 0.25f),
     CK("reverb.on", rev_on, 0, 1, 0), CK("reverb.size", rev_size, 0, 1, 0.6f), CK("reverb.damp", rev_damp, 0, 1, 0.4f),
     CK("reverb.pre", rev_pre, 0, 200, 20), CK("reverb.mix", rev_mix, 0, 1, 0.2f),
-    CK("out.db", out_db, -24, 24, 0), CK("out.inv", out_inv, 0, 1, 0), CK("out.pan", out_pan, -1, 1, 0),
+    CK("out.db", out_db, -24, 24, 0), CK("out.inv", out_inv, 0, 1, 0), CK("out.pan", out_pan, -1, 1, 0), CK("out.panms", out_panms, 0, 1, 0),
     CK("vol", vol, 0, 2, 1), CK("mute", mute, 0, 1, 0),
 };
 #undef CK
@@ -375,13 +376,15 @@ static inline float chain_dyn_db(float envLin, float thr, float range) {
 typedef struct {                       // designed from chain_params for one sample rate
     bool active, gate, hpf, lpf, eq[CHAIN_BANDS], dyn[CHAIN_BANDS], ds, comp, ms;   // ms: a band works on mid or side
     int solo;                          // solo band index + 1 (0 = none)
+    float soloGain;                    // +6 dB (it is a narrow slice) plus the listening level
     chain_bandf hp, lp, band[CHAIN_BANDS];
     fx_biquad sc[CHAIN_BANDS], sib;    // coefficients only (z unused here)
     float rate, bHz[CHAIN_BANDS], bQ[CHAIN_BANDS], bDb[CHAIN_BANDS], bRange[CHAIN_BANDS], bThr[CHAIN_BANDS], bAtt[CHAIN_BANDS], bRel[CHAIN_BANDS];
     float bSlope[CHAIN_BANDS], slowCoef;
     int bType[CHAIN_BANDS], bPlace[CHAIN_BANDS];
     bool bGq[CHAIN_BANDS], bAuto[CHAIN_BANDS];
-    float pan;                         // stereo balance -1..1
+    float pan;                         // stereo balance -1..1 (left / right, or mid / side)
+    bool panMS;
     bool nat;                          // analog-matched bells and shelves
     float gThr, gOpen, gClose, gEnvRel; uint32_t gHold;
     float dsThr, dsAtt, dsRel;
@@ -403,7 +406,7 @@ static const int kCombTune[8] = {1116, 1188, 1277, 1356, 1422, 1491, 1557, 1617}
 static const int kApTune[4] = {556, 441, 341, 225};
 
 typedef struct {                       // per channel
-    float hp[CH_SEC][2], lp[CH_SEC][2], band[CHAIN_BANDS][CH_SEC][2], sc[CHAIN_BANDS][2], solo[2], sib[2];
+    double hp[CH_SEC][2], lp[CH_SEC][2], band[CHAIN_BANDS][CH_SEC][2], sc[CHAIN_BANDS][2], solo[2], sib[2];   // biquad state in double (see fx_biquad)
     float bEnv[CHAIN_BANDS], bDyn[CHAIN_BANDS], bSlow[CHAIN_BANDS];   // dynamic EQ: detector (linear), gain change in use (dB), long-term level (auto threshold)
     chain_bandf bLive[CHAIN_BANDS];    // dynamic bands, redesigned every 16 samples
     bool bLiveOk[CHAIN_BANDS];
@@ -445,10 +448,10 @@ static inline void chain_design(chain_coefs *c, const chain_params *p, double ra
         c->bRange[b] = p->eq_range[b] * scale; c->bThr[b] = p->eq_thr[b];
         c->bSlope[b] = p->eq_slope[b]; c->bGq[b] = p->eq_gq[b] > 0.5f; c->bAuto[b] = p->eq_auto[b] > 0.5f;
         c->bPlace[b] = (int)(p->eq_place[b] + 0.5f);
-        if (c->bAuto[b]) {                                                   // program dependent: a few cycles of the band's frequency
+        {                                                                    // program dependent, auto or set threshold alike: a few cycles of the band's frequency
             double att = fmin(fmax(6.0 / hz, 0.001), 0.04), rel = fmin(fmax(att * 10 + 0.04, 0.05), 0.4) * (1 + fabsf(p->eq_range[b]) / 30);
             c->bAtt[b] = fx_coef(rate, att); c->bRel[b] = fx_coef(rate, rel);
-        } else { c->bAtt[b] = fx_coef(rate, p->eq_att[b] * 0.001); c->bRel[b] = fx_coef(rate, p->eq_rel[b] * 0.001); }
+        }
         bool on = p->eq_on[b] > 0.5f && p->eq_act[b] > 0.5f;
         c->dyn[b] = on && p->eq_range[b] != 0 && p->eq_dynoff[b] < 0.5f && chain_can_dyn(ty);
         c->eq[b] = on && (c->bDb[b] != 0 || c->dyn[b] || !gain);
@@ -458,6 +461,7 @@ static inline void chain_design(chain_coefs *c, const chain_params *p, double ra
     }
     int so = (int)(p->eq_solo + 0.5f);
     c->solo = so >= 1 && so <= CHAIN_BANDS ? so : 0;
+    c->soloGain = 2.0f * powf(10, p->eq_sololvl / 20);
     c->ds = p->ds_on > 0.5f;
     fx_highpass(&c->sib, rate, fmin(p->ds_hz, 0.45 * rate), 0.707);
     c->dsThr = powf(10, p->ds_thr / 20); c->dsAtt = fx_coef(rate, 0.0005); c->dsRel = fx_coef(rate, 0.06);
@@ -488,7 +492,7 @@ static inline void chain_design(chain_coefs *c, const chain_params *p, double ra
     c->rFb = p->rev_size * 0.28f + 0.7f; c->rDamp = p->rev_damp * 0.4f; c->rMix = p->rev_mix;
     c->rPre = (uint32_t)(p->rev_pre * 0.001 * rate);
     c->out = powf(10, p->out_db / 20) * (p->out_inv > 0.5f ? -1 : 1);
-    c->pan = p->out_pan;
+    c->pan = p->out_pan; c->panMS = p->out_panms > 0.5f;
     if (p->eq_autogain > 0.5f) {                                             // level compensation: the EQ's average gain over 60 Hz – 12 kHz
         double sum = 0;
         for (int i = 0; i < 40; i++) {
@@ -529,11 +533,11 @@ static inline void chain_reset_side(chain_state *s, double rate, int side) {
 static inline void chain_reset(chain_state *s, double rate) { chain_reset_side(s, rate, 0); }
 static inline void chain_free(chain_state *s) { free(s->mem); memset(s, 0, sizeof *s); }
 
-static inline float chain_bq(const fx_biquad *f, float z[2], float x) {
-    float y = f->b0 * x + z[0];
+static inline float chain_bq(const fx_biquad *f, double z[2], float x) {
+    double y = f->b0 * x + z[0];
     z[0] = f->b1 * x - f->a1 * y + z[1];
     z[1] = f->b2 * x - f->a2 * y;
-    return y;
+    return (float)y;
 }
 
 // Read a ring at a fractional delay d (samples) behind the write index w (linear interpolation).
@@ -613,7 +617,7 @@ static inline float chain_time_fx(const chain_coefs *c, chain_state *s, float x)
     return x;
 }
 
-static inline float chain_band_run(const chain_bandf *f, float z[][2], float x) {
+static inline float chain_band_run(const chain_bandf *f, double z[][2], float x) {
     float y = x;
     for (int k = 0; k < f->n; k++) y = chain_bq(&f->s[k], z[k], y);
     if (f->par) y = x + (f->A - 1) * y;
@@ -654,7 +658,7 @@ static inline float chain_eq_band(const chain_coefs *c, chain_state *s, int b, f
     return chain_band_run(&s->bLive[b], s->band[b], x);
 }
 static inline float chain_post(const chain_coefs *c, chain_state *s, float x, float eqIn) {
-    if (c->solo) x = chain_bq(&c->sc[c->solo - 1], s->solo, eqIn) * 2.0f;   // only that band (+6 dB, it is a narrow slice)
+    if (c->solo) x = chain_bq(&c->sc[c->solo - 1], s->solo, eqIn) * c->soloGain;   // only that band
     if (c->ds) {
         float v = fabsf(chain_bq(&c->sib, s->sib, x));
         s->dsEnv += (v > s->dsEnv ? c->dsAtt : c->dsRel) * (v - s->dsEnv);
@@ -708,7 +712,11 @@ static inline void chain_run2(const chain_coefs *c, chain_state *sl, chain_state
         }
         *l = chain_post(c, sl, L, inL); *r = chain_post(c, sr, Rr, inR);
     }
-    if (c->pan > 0) *l *= 1 - c->pan; else if (c->pan < 0) *r *= 1 + c->pan;
+    if (c->panMS && c->pan != 0) {                                      // mid / side balance: + takes the mid down (wider), - the side (narrower)
+        float m = (*l + *r) * 0.5f, d = (*l - *r) * 0.5f;
+        if (c->pan > 0) m *= 1 - c->pan; else d *= 1 + c->pan;
+        *l = m + d; *r = m - d;
+    } else if (c->pan > 0) *l *= 1 - c->pan; else if (c->pan < 0) *r *= 1 + c->pan;
 }
 
 // ---------------------------------------------------------------- presets (menu)
@@ -721,7 +729,7 @@ static inline void chain_apply_preset(chain_params *p, int preset) {
     p->hpf_on = 0; p->ds_on = 0; p->comp_on = 0;
     for (int b = 0; b < CHAIN_BANDS; b++) {
         p->eq_on[b] = 0; p->eq_hz[b] = d.eq_hz[b]; p->eq_db[b] = d.eq_db[b]; p->eq_q[b] = d.eq_q[b]; p->eq_type[b] = d.eq_type[b];
-        p->eq_range[b] = d.eq_range[b]; p->eq_thr[b] = d.eq_thr[b]; p->eq_att[b] = d.eq_att[b]; p->eq_rel[b] = d.eq_rel[b];
+        p->eq_range[b] = d.eq_range[b]; p->eq_thr[b] = d.eq_thr[b];
         p->eq_slope[b] = d.eq_slope[b]; p->eq_gq[b] = d.eq_gq[b]; p->eq_auto[b] = d.eq_auto[b]; p->eq_dynoff[b] = d.eq_dynoff[b]; p->eq_place[b] = d.eq_place[b]; p->eq_act[b] = d.eq_act[b];
     }
     p->eq_scale = d.eq_scale; p->eq_autogain = d.eq_autogain;

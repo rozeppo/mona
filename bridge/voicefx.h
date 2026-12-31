@@ -16,18 +16,19 @@ enum {
     FX_STRONG   = 1 << 6,   // with FX_COMP: 6:1, lower threshold, radio sound
 };
 
-typedef struct { float b0, b1, b2, a1, a2, z1, z2; } fx_biquad;
+// Double coefficients and state: in float a narrow band at a few Hz drifts off its frequency (a1 ≈ -2, a2 ≈ 1 lose the difference).
+typedef struct { double b0, b1, b2, a1, a2, z1, z2; } fx_biquad;
 
 static inline float fx_bq(fx_biquad *f, float x) {          // transposed direct form II
-    float y = f->b0 * x + f->z1;
+    double y = f->b0 * x + f->z1;
     f->z1 = f->b1 * x - f->a1 * y + f->z2;
     f->z2 = f->b2 * x - f->a2 * y;
-    return y;
+    return (float)y;
 }
 
 static inline void fx_set(fx_biquad *f, double b0, double b1, double b2, double a0, double a1, double a2) {
-    f->b0 = (float)(b0 / a0); f->b1 = (float)(b1 / a0); f->b2 = (float)(b2 / a0);
-    f->a1 = (float)(a1 / a0); f->a2 = (float)(a2 / a0);
+    f->b0 = b0 / a0; f->b1 = b1 / a0; f->b2 = b2 / a0;
+    f->a1 = a1 / a0; f->a2 = a2 / a0;
 }
 static inline void fx_highpass(fx_biquad *f, double rate, double hz, double q) {
     double w = 2 * M_PI * hz / rate, c = cos(w), al = sin(w) / (2 * q);

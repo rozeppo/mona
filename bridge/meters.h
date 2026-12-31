@@ -9,7 +9,7 @@
 #include <string.h>
 
 #define MM_MAGIC   0x414e4f4du      // "MONA"
-#define MM_VERSION 6
+#define MM_VERSION 7
 #define MM_BANDS   24               // = CHAIN_BANDS
 #define MM_RING    8192             // processed voice, for the spectrum
 #define MM_ENTRIES 28               // 12 app mixes + 16 routes
@@ -19,6 +19,7 @@ typedef struct {
     float pk;                       // processed, linear, decaying peak
     float comp_gr, tube_gr;         // dB
     float eq_dyn[MM_BANDS];         // dynamic EQ gain change per band, dB
+    float eq_lvl[MM_BANDS];         // dynamic EQ detector per band, dBFS (-120 = not dynamic)
     uint64_t t;                     // last write, ns (CLOCK_UPTIME_RAW)
 } mm_entry;
 
@@ -47,6 +48,7 @@ typedef struct {
     float comp_gr, tube_gr, ds_gr;  // dB
     float gate;                     // gate gain 0..1
     float eq_dyn[MM_BANDS];         // voice dynamic EQ gain change per band, dB
+    float eq_lvl[MM_BANDS];         // voice dynamic EQ detector per band, dBFS (-120 = not dynamic)
     _Atomic uint32_t ring_w;
     float ring[MM_RING];            // after the chain
     float ring_pre[MM_RING];        // before it (same write index), for the analyser's "pre" view

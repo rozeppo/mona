@@ -44,6 +44,15 @@ static double tube_gain(int preset, double hz, double amp, double *h2db) {
 }
 
 int main(void) {
+    {                                                                    // a narrow bell at a few Hz keeps its frequency and depth (double biquads)
+        const double rates[2] = {48000, 96000}, hzs[3] = {5.33, 10, 30};
+        for (int r = 0; r < 2; r++) for (int k = 0; k < 3; k++) {
+            chain_bandf f; chain_band_design(&f, rates[r], EQ_BELL, hzs[k], 9.77, -12.2, 12, false, false);
+            double z[CH_SEC][2] = {{0}}, pk = 0; int N = (int)(rates[r] * 20);
+            for (int n = 0; n < N; n++) { float y = chain_band_run(&f, z, (float)sin(2 * M_PI * hzs[k] * n / rates[r])); if (n > N / 2 && fabs(y) > pk) pk = fabs(y); }
+            CHECK(fabs(20 * log10(pk) + 12.2) < 0.3, "bell -12.2 dB Q 9.77 at %.2f Hz, %.0f kHz: %.2f dB on the audio", hzs[k], rates[r] / 1000, 20 * log10(pk));
+        }
+    }
     CHECK(gain_db(FX_HPF, 1000, 0.1) > -0.3, "high-pass passes 1 kHz (%.2f dB)", gain_db(FX_HPF, 1000, 0.1));
     CHECK(gain_db(FX_HPF, 30, 0.1) < -14, "high-pass cuts 30 Hz (%.1f dB)", gain_db(FX_HPF, 30, 0.1));
     CHECK(fabs(gain_db(FX_HPF, 80, 0.1) + 3) < 0.5, "high-pass -3 dB at 80 Hz (%.2f dB)", gain_db(FX_HPF, 80, 0.1));
@@ -260,6 +269,20 @@ int main(void) {
         CHECK(fabs(gl[EQ_STEREO] + 12) < 0.4 && fabs(gr2[EQ_STEREO] + 12) < 0.4, "stereo band: both sides %.1f / %.1f dB", gl[EQ_STEREO], gr2[EQ_STEREO]);
         CHECK(fabs(gl[EQ_LEFT] + 12) < 0.4 && fabs(gr2[EQ_LEFT]) < 0.2, "left band: L %.1f, R %.2f dB", gl[EQ_LEFT], gr2[EQ_LEFT]);
         CHECK(fabs(gr2[EQ_RIGHT] + 12) < 0.4 && fabs(gl[EQ_RIGHT]) < 0.2, "right band: R %.1f, L %.2f dB", gr2[EQ_RIGHT], gl[EQ_RIGHT]);
+        {                                                                // output pan, left / right and mid / side (Pro-Q 3)
+            chain_params q; chain_defaults(&q); chain_coefs qc;
+            float res[3][2];
+            const float pans[3][2] = {{0.5f, 0}, {0.5f, 1}, {-1, 1}};   // L/R +0.5; M/S +0.5 (less mid); M/S -1 (no side)
+            for (int k = 0; k < 3; k++) {
+                q.out_pan = pans[k][0]; q.out_panms = pans[k][1]; chain_design(&qc, &q, 48000);
+                chain_state a = {0}, b = {0}; chain_reset_side(&a, 48000, 0); chain_reset_side(&b, 48000, 1);
+                float l = 0.4f, r = 0.2f; chain_run2(&qc, &a, &b, &l, &r); res[k][0] = l; res[k][1] = r;
+                chain_free(&a); chain_free(&b);
+            }
+            CHECK(fabsf(res[0][0] - 0.2f) < 1e-4f && fabsf(res[0][1] - 0.2f) < 1e-4f, "pan L/R +0.5: left halved (%.2f / %.2f)", res[0][0], res[0][1]);
+            CHECK(fabsf(res[1][0] - 0.25f) < 1e-4f && fabsf(res[1][1] - 0.05f) < 1e-4f, "pan M/S +0.5: mid halved, side kept (%.2f / %.2f)", res[1][0], res[1][1]);
+            CHECK(fabsf(res[2][0] - 0.3f) < 1e-4f && fabsf(res[2][1] - 0.3f) < 1e-4f, "pan M/S -1: mono (%.2f / %.2f)", res[2][0], res[2][1]);
+        }
         CHECK(gl[EQ_MID] < -6 && gr2[EQ_MID] > gl[EQ_MID] - 20, "mid band cuts the shared part (L %.1f, R %.1f dB)", gl[EQ_MID], gr2[EQ_MID]);
         CHECK(gl[EQ_SIDE] > -3 && gl[EQ_SIDE] < -0.2, "side band touches only the difference (L %.1f dB)", gl[EQ_SIDE]);
         // files: bands past 6 and new keys round-trip

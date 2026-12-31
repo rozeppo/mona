@@ -187,7 +187,7 @@ static void meter_entry(int slot, const char *bundle, const float *l, const floa
     mm_peak(&e->pk, pk, n, (float)rate);
     e->comp_gr = c->comp ? st->lastGrDb : 0;
     e->tube_gr = c->tube ? st->tube.lastGrDb : 0;
-    for (int b = 0; b < MM_BANDS; b++) e->eq_dyn[b] = c->dyn[b] ? st->bDyn[b] : 0;
+    for (int b = 0; b < MM_BANDS; b++) { e->eq_dyn[b] = c->dyn[b] ? st->bDyn[b] : 0; e->eq_lvl[b] = c->dyn[b] ? 20.0f * log10f(st->bEnv[b] + 1e-9f) : -120; }
     e->t = mm_now();
 }
 
