@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.4.1 — 2027-01-01
+
+- **GitHub builds work again:** since the shape menu got pictures, the release build failed on GitHub (its SDK has no macOS 27 `preferredImageVisibility`), so 1.4.0 got no package. The property is now set by name at run time: it compiles on any SDK, and macOS 27 still shows the pictures.
+
 ## 1.4.0 — 2027-01-01
 
 - Equalizer with the full Pro-Q 3 feature set (zero-latency parts):

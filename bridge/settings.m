@@ -1097,7 +1097,11 @@ static NSImage *ResponseImage(int t, float slope) {
 // A menu item's picture, kept visible: since macOS 27 menus hide item images unless asked not to (NSMenuItem.h).
 static void MenuImage(NSMenuItem *it, NSImage *img) {
     it.image = img;
-    if (@available(macOS 27.0, *)) it.preferredImageVisibility = NSMenuItemImageVisibilityVisible;
+    // Set by name: GitHub's build machines have an older SDK without this property, and the build must still compile.
+    if ([it respondsToSelector:NSSelectorFromString(@"setPreferredImageVisibility:")]) [it setValue:@1 forKey:@"preferredImageVisibility"];   // 1 = Visible
+}
+static BOOL MenuImageHidden(NSMenuItem *it) {
+    return [it respondsToSelector:NSSelectorFromString(@"preferredImageVisibility")] && [[it valueForKey:@"preferredImageVisibility"] integerValue] != 1;
 }
 static NSImage *ShapeImage(int t) {
     return [NSImage imageWithSize:NSMakeSize(20, 12) flipped:NO drawingHandler:^BOOL(NSRect r) { ShapeIcon(t, r, NSColor.labelColor); return YES; }];
@@ -4109,7 +4113,7 @@ typedef struct { char target[256]; chain_entry e; } UndoStep;
         NSMenu *bm = [q bandMenu:4]; int imgs = 0, top = 0;               // the ▾ menu: Shape and Slope submenus with curves, no flat list of shapes
         for (NSMenuItem *it in bm.itemArray) { if (it.image) top++; for (NSMenuItem *x in it.submenu.itemArray) if (x.image) imgs++; }
         int hidden = 0;                                                  // macOS 27 hides item images unless told to show them
-        if (@available(macOS 27.0, *)) for (NSMenuItem *it in bm.itemArray) for (NSMenuItem *x in it.submenu.itemArray) if (x.image && x.preferredImageVisibility != NSMenuItemImageVisibilityVisible) hidden++;
+        for (NSMenuItem *it in bm.itemArray) for (NSMenuItem *x in it.submenu.itemArray) if (x.image && MenuImageHidden(x)) hidden++;
         ECHECK(imgs >= EQ_TYPES + N_SLOPES - 1 && top == 0 && hidden == 0, "band menu: shapes and slopes in submenus, %d with curves, none flat at the top (%d), all set to show (%d hidden)", imgs, top, hidden);
         const char *dump = getenv("MONA_DUMP_SHAPES");                  // tests: the curves as one picture, to look at
         if (dump) {
