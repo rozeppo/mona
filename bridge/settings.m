@@ -963,6 +963,7 @@ static double GRPos(double gr) {      // labels 20 15 12 9 6 3 0 evenly spaced
 #define EQ_NODES (CHAIN_BANDS + 2)
 #define EQ_F0 5.0
 #define EQ_F1 30000.0
+static inline double SpecF(double t) { return EQ_F0 * pow(EQ_F1 / EQ_F0, t); }   // analyser points: 0 … 1 across the whole display, 5 Hz – 30 kHz
 static NSColor *BandColor(int i) {
     if (i < 0 || i >= CHAIN_BANDS) return RGB(0xdcd8cc, 1);
     static const uint32_t c[] = {0xe38b5b, 0xc9c35c, 0x5fbcaa, 0x6aa2e3, 0xa088e3, 0xe0708f};
@@ -1059,7 +1060,7 @@ static double BandMagCS(const chain_bandf *f, double c1, double s1, double c2, d
 @interface MKEQ : MKScreen <NSTextFieldDelegate>
 @property (nonatomic) int sel;                                   // the band the card shows; -1: none, the card is away
 @property (readonly) NSMutableIndexSet *picked;                  // every selected band (sel among them)
-@property float *spec, *pre, *hold, *ext; @property int specN;   // analyser: post, pre, peak hold, external (dB, 20 Hz – 20 kHz log bins)
+@property float *spec, *pre, *hold, *ext; @property int specN;   // analyser: post, pre, peak hold, external (dB, 256 log points over 5 Hz – 30 kHz, see SpecF)
 @property BOOL showSpec, showPre, showHold, showExt, collide, grabOn, piano, stereo, freeze;
 @property float anaRange;            // analyser range: 60 / 90 / 120 dB
 @property (copy) NSString *extName;
@@ -1170,7 +1171,7 @@ static const float kRanges[] = {3, 6, 12, 30};
 - (CGFloat)yOf:(double)db { NSRect a = self.plot; return NSMidY(a) + db / ([self curRange] * 1.15) * a.size.height / 2; }
 - (double)dbOf:(CGFloat)y { NSRect a = self.plot; return (y - NSMidY(a)) / (a.size.height / 2) * [self curRange] * 1.15; }
 - (CGFloat)specY:(float)db { NSRect pl = self.plot; float v = fminf(fmaxf((db + self.anaRange) / self.anaRange, 0), 1); return pl.origin.y + v * pl.size.height * 0.94; }
-- (double)specHz:(int)i { return 20 * pow(1000, (i + 0.5) / (double)self.specN); }
+- (double)specHz:(int)i { return SpecF((i + 0.5) / (double)self.specN); }
 - (float)liveDb:(int)i p:(chain_params *)p { return p->eq_db[i] + (self.dyn && BandDyn(p, i) && p->eq_dynoff[i] < 0.5f ? self.dyn[i] : 0); }
 - (void)design:(chain_params *)p node:(int)i live:(BOOL)live into:(chain_bandf *)f {
     double rate = 48000;
@@ -1240,31 +1241,40 @@ static int FreeBand(const chain_params *p) { for (int b = 0; b < CHAIN_BANDS; b+
     _rCache = R;
     NSFont *gf = FM(9, NSFontWeightMedium);
     BOOL grab = self.grabbing;
-    // frequency grid: 1-2-5 steps (all of 1..9 when zoomed in), labels where they fit.
-    // The whole range is labelled 5 … 30k: the two end labels sit flush inside the frame and win over a neighbour that would touch them.
-    BOOL whole = _f0 <= EQ_F0 * 1.01 && _f1 >= EQ_F1 * 0.99;
-    NSDictionary *ga = @{NSFontAttributeName: gf};
-    CGFloat endL = whole ? pl.origin.x + 2 + [@"5" sizeWithAttributes:ga].width : -1e9;
-    CGFloat endR = whole ? NSMaxX(pl) - 2 - [@"30k" sizeWithAttributes:ga].width : 1e9;
-    if (whole && !self.piano) {
-        Text(@"5", NSMakePoint(pl.origin.x + 2, pl.origin.y - 15), gf, kFaint, 0, 0);
-        Text(@"30k", NSMakePoint(NSMaxX(pl) - 2, pl.origin.y - 15), gf, kFaint, 2, 0);
-    }
-    CGFloat lastLbl = endL;
+    // frequency grid: 1-2-5 steps (all of 1..9 when zoomed in), plus 15k and 25k at the top.
+    // Labels go down in order of importance and only where they touch nothing: the ends (flush inside the frame),
+    // then 10 / 100 / 1k / 10k, then 20 … 20k, then 50 … 5k, then 15k / 25k, then the rest when zoomed in.
+    double perOct = pl.size.width / log2(_f1 / _f0);
+    double fs[64]; int pr[64], nf = 0;
     for (double dec = 1; dec <= 10000; dec *= 10) for (int m = 1; m <= 9; m++) {
-        double f = dec * m; if (f < _f0 || f > _f1) continue;
+        double f = dec * m; BOOL major = m == 1 || m == 2 || m == 5;
+        if (f < _f0 * 0.999 || f > _f1 * 1.001 || (!major && perOct < 90)) continue;
         CGFloat x = round([self xOf:f]);
-        BOOL major = m == 1 || m == 2 || m == 5;
-        double perOct = pl.size.width / log2(_f1 / _f0);
-        if (!major && perOct < 90) continue;
         [RGB(0xffffff, m == 1 ? 0.06 : 0.035) setFill]; FillOver(NSMakeRect(x, pl.origin.y, 1, pl.size.height));
-        if (self.piano || (whole && (f <= EQ_F0 * 1.01 || f >= EQ_F1 * 0.99)) || !(major || perOct > 160)) continue;
-        NSString *t = f >= 1000 ? [NSString stringWithFormat:@"%gk", f / 1000] : [NSString stringWithFormat:@"%g", f];
-        CGFloat w = [t sizeWithAttributes:ga].width;
-        CGFloat lx = fmin(fmax(x - w / 2, pl.origin.x + 2), NSMaxX(pl) - 2 - w);
-        if (lx < lastLbl + 8 || lx + w > endR - 8) continue;           // a clear gap to the label before and to 30k
-        Text(t, NSMakePoint(lx, pl.origin.y - 15), gf, kFaint, 0, 0);
-        lastLbl = lx + w;
+        if (major || perOct > 160) { fs[nf] = f; pr[nf++] = m == 1 ? 1 : m == 2 ? 2 : m == 5 ? 3 : 5; }
+    }
+    for (int k = 0; k < 2; k++) {                                        // 15k and 25k, as lines always
+        double f = k ? 25000 : 15000; if (f < _f0 || f > _f1) continue;
+        CGFloat x = round([self xOf:f]);
+        [RGB(0xffffff, 0.035) setFill]; FillOver(NSMakeRect(x, pl.origin.y, 1, pl.size.height));
+        fs[nf] = f; pr[nf++] = 4;
+    }
+    if (_f1 >= EQ_F1 * 0.99) { fs[nf] = EQ_F1; pr[nf++] = 0; }           // 30k
+    for (int k = 0; k < nf; k++) if (fs[k] <= _f0 * 1.001) pr[k] = 0;    // whatever sits on the left end
+    if (!self.piano) {
+        NSDictionary *ga = @{NSFontAttributeName: gf};
+        NSRect put[64]; int np = 0;
+        for (int want = 0; want <= 5; want++) for (int k = 0; k < nf; k++) if (pr[k] == want) {
+            double f = fs[k];
+            NSString *t = f >= 1000 ? [NSString stringWithFormat:@"%gk", f / 1000] : [NSString stringWithFormat:@"%g", f];
+            CGFloat w = [t sizeWithAttributes:ga].width, x = [self xOf:f];
+            CGFloat lx = fmin(fmax(x - w / 2, pl.origin.x + 2), NSMaxX(pl) - 2 - w);
+            NSRect r = NSMakeRect(lx - 3, 0, w + 6, 1); BOOL hit = NO;
+            for (int q = 0; q < np && !hit; q++) hit = NSMaxX(r) > put[q].origin.x && r.origin.x < NSMaxX(put[q]);
+            if (hit) continue;
+            put[np++] = r;
+            Text(t, NSMakePoint(lx, pl.origin.y - 15), gf, kFaint, 0, 0);
+        }
     }
     // gold EQ scale, then the grey analyser scale, both on the right
     float stp = R <= 3 ? 1 : R <= 6 ? 2 : R <= 12 ? 3 : 10;   // 30 dB: +20 +10 0 -10 -20, as in Pro-Q 3
@@ -1296,7 +1306,7 @@ static int FreeBand(const chain_params *p) { for (int b = 0; b < CHAIN_BANDS; b+
                 for (int i = 0; i < self.specN; i++) {
                     float a = self.spec[i], b = self.ext[i], top = -self.anaRange * 0.5f;
                     if (a < top || b < top || fabsf(a - b) > 8) continue;
-                    CGFloat x0 = [self xOf:20 * pow(1000, i / (double)self.specN)], x1 = [self xOf:20 * pow(1000, (i + 1) / (double)self.specN)];
+                    CGFloat x0 = [self xOf:SpecF(i / (double)self.specN)], x1 = [self xOf:SpecF((i + 1) / (double)self.specN)];
                     float k = fminf(1, (fminf(a, b) - top) / (-top * 0.6f));
                     NSRect cr = NSMakeRect(x0, pl.origin.y, x1 - x0 + 0.5, [self specY:fminf(a, b)] - pl.origin.y);
                     [[[NSGradient alloc] initWithStartingColor:RGB(0xd8402f, 0.05 + 0.35 * k) endingColor:RGB(0xd8402f, 0.0)] drawInRect:cr angle:-90];
@@ -2273,6 +2283,7 @@ static void SegIcon(int kind, NSRect r, NSColor *c) {
 // with the threshold dashed. The transfer curve sits in a small window in the bottom-right corner on
 // the same scale, with a dot at the current level.
 static BOOL gDemoSignal;                               // tests: snapshots show a speech-like signal on every meter
+static BOOL gSynthSpec;                                // tests: the analyser keeps a real-path spectrum (fftSynth) instead of the drawn demo
 #define TR_N 240                                       // history points, 60 per second
 @interface MKTransfer : MKScreen
 @property float inDb, grDb; @property BOOL live, frozen;   // frozen: tests keep a demo history
@@ -2413,7 +2424,11 @@ static BOOL gDemoSignal;                               // tests: snapshots show 
     }
     Text(grText, NSMakePoint(NSMaxX(box) - 2, ly - 1),
          FM(11, NSFontWeightBold), on && self.grDb > 0.3f ? RGB(0xe8574c, 1) : kFaint, 2, 0.5);
-    Text([NSString stringWithFormat:@"%.0f dB · %.1f:1", t, ra], NSMakePoint(ki.origin.x, NSMaxY(ki) - 9), FM(8.5, NSFontWeightMedium), kDim, 0, 0.3);
+    NSString *kt = [NSString stringWithFormat:@"%.0f dB · %.1f:1", t, ra]; NSFont *kf = FM(8.5, NSFontWeightMedium);
+    if ([kt sizeWithAttributes:@{NSFontAttributeName: kf, NSKernAttributeName: @0.3}].width > ki.size.width) {   // narrow window: two lines, both inside
+        Text([NSString stringWithFormat:@"%.0f dB", t], NSMakePoint(ki.origin.x, NSMaxY(ki) - 9), kf, kDim, 0, 0.3);
+        Text([NSString stringWithFormat:@"%.1f:1", ra], NSMakePoint(ki.origin.x, NSMaxY(ki) - 20), kf, kDim, 0, 0.3);
+    } else Text(kt, NSMakePoint(ki.origin.x, NSMaxY(ki) - 9), kf, kDim, 0, 0.3);
 }
 @end
 
@@ -3516,7 +3531,7 @@ typedef struct { char target[256]; chain_entry e; } UndoStep;
     [q mouseDown:ev(NSEventTypeLeftMouseDown, NSMakePoint(NSMidX(pl), NSMaxY(pl) - 5), 0, 1)]; [q mouseUp:ev(NSEventTypeLeftMouseUp, NSMakePoint(NSMidX(pl), NSMaxY(pl) - 5), 0, 1)];
     // a new band by dragging the yellow curve, and with ⌘-click
     on = 0; for (int i = 0; i < CHAIN_BANDS; i++) on += [self P]->eq_on[i] > 0.5f;
-    double cx = 20 * pow(1000, 0.25), cy = [q yOf:[q curveAt:cx]];
+    double cx = SpecF(0.25), cy = [q yOf:[q curveAt:cx]];
     NSPoint cp = NSMakePoint([q xOf:cx], cy);
     drag(cp, NSMakePoint(cp.x, cp.y - 25), 0); [self flush];
     int on2 = 0; for (int i = 0; i < CHAIN_BANDS; i++) on2 += [self P]->eq_on[i] > 0.5f;
@@ -3557,7 +3572,7 @@ typedef struct { char target[256]; chain_entry e; } UndoStep;
     NSArray *pk = [q peaks];
     ECHECK(pk.count && abs([pk[0] intValue] - 128) <= 1, "Spectrum Grab finds the peak (bin %d)", pk.count ? [pk[0] intValue] : -1);
     int gb = pk.count ? [q grabPeak:[pk[0] intValue]] : -1; [self flush];
-    double ghz = 20 * pow(1000, 128.5 / 256);
+    double ghz = SpecF(128.5 / 256);
     ECHECK(gb >= 0 && BandShape([self P], gb) == EQ_BELL && fabs([self P]->eq_hz[gb] / ghz - 1) < 0.05 && [self P]->eq_q[gb] > 2, "grabbed peak: a narrow bell at %.0f Hz (Q %.1f)", gb >= 0 ? [self P]->eq_hz[gb] : 0, gb >= 0 ? [self P]->eq_q[gb] : 0);
     q.showSpec = ss;
     // EQ Match: a 6 dB bump at ~630 Hz in the difference gets a bell there
@@ -3566,13 +3581,21 @@ typedef struct { char target[256]; chain_entry e; } UndoStep;
     [self defaults:@[@"eq"]];
     [self matchApply:mi]; [self flush];
     p = [self P]; int mb = -1; for (int i = 0; i < CHAIN_BANDS; i++) if (p->eq_on[i] > 0.5f) { mb = i; break; }
-    double mhz = 20 * pow(1000, 100.5 / 256);
+    double mhz = SpecF(100.5 / 256);
     ECHECK(mb >= 0 && fabs(p->eq_hz[mb] / mhz - 1) < 0.1 && p->eq_db[mb] > 4, "EQ Match: a bell at %.0f Hz, %+.1f dB", mb >= 0 ? p->eq_hz[mb] : 0, mb >= 0 ? p->eq_db[mb] : 0);
     _mN = 0;
     // analyser settings
     NSUserDefaults *d = [NSUserDefaults standardUserDefaults]; NSInteger r0 = [d integerForKey:@"eqRTA"];
     [d setInteger:3 forKey:@"eqRTA"]; [self applyRTA];
     ECHECK(q.showSpec && q.showPre, "analyser: pre and post together");
+    {                                                                    // the analyser reaches 5 Hz and has no steps in the lows
+        float sp[256]; [self fftSynth:sp];
+        int lo = 0; while (lo < 255 && SpecF((lo + 0.5) / 256) < 18) lo++;
+        float jump = 0; for (int i = 1; i < 60; i++) jump = fmaxf(jump, fabsf(sp[i] - sp[i - 1]));
+        int flat = 0; for (int i = 1; i < 60; i++) if (fabsf(sp[i] - sp[i - 1]) < 0.01f) flat++;
+        ECHECK(sp[0] > -110 && sp[lo / 2] > -110, "analyser: spectrum below 20 Hz (%.0f dB at 5 Hz)", sp[0]);
+        ECHECK(flat < 6 && jump < 6, "analyser: smooth lows (%d flat steps, biggest jump %.1f dB)", flat, jump);
+    }
     [d setInteger:r0 forKey:@"eqRTA"]; [self applyRTA];
     [self defaults:@[@"eq", @"hpf.", @"lpf."]]; [self flush];
     [self selectBand:-1];
@@ -4069,7 +4092,7 @@ static NSString *KnobHelp(NSString *key) {
             for (int i = 8; i < 248; i++) if (fabsf(rest[i]) > fabsf(bv)) { bv = rest[i]; bi = i; }
             if (bi < 0 || fabsf(bv) < 0.75f) break;
             int lo = bi, hi = bi; while (lo > 0 && fabsf(rest[lo]) > fabsf(bv) / 2 && rest[lo] * bv > 0) lo--; while (hi < 255 && fabsf(rest[hi]) > fabsf(bv) / 2 && rest[hi] * bv > 0) hi++;
-            double f = 20 * pow(1000, (bi + 0.5) / 256), fl = 20 * pow(1000, (lo + 0.5) / 256), fh = 20 * pow(1000, (hi + 0.5) / 256);
+            double f = SpecF((bi + 0.5) / 256), fl = SpecF((lo + 0.5) / 256), fh = SpecF((hi + 0.5) / 256);
             float q = (float)fmin(fmax(f / fmax(fh - fl, 1), 0.3), 8), g = fmaxf(fminf(bv, 12), -12);
             chain_params *p = [self P]; int b = FreeBand(p); if (b < 0) break;
             NSString *pre = [NSString stringWithFormat:@"eq%d.", b + 1];
@@ -4079,7 +4102,7 @@ static NSString *KnobHelp(NSString *key) {
             [self set:[pre stringByAppendingString:@"on"] value:1];
             [made addObject:@(b)];
             chain_bandf bf; chain_band_design(&bf, 48000, EQ_BELL, f, q, g, 12, false, false);   // take what it does off the rest
-            for (int i = 0; i < 256; i++) { double w = 2 * M_PI * fmin(20 * pow(1000, (i + 0.5) / 256), 23900) / 48000; rest[i] -= (float)(20 * log10(chain_bandf_mag(&bf, w))); }
+            for (int i = 0; i < 256; i++) { double w = 2 * M_PI * fmin(SpecF((i + 0.5) / 256), 23900) / 48000; rest[i] -= (float)(20 * log10(chain_bandf_mag(&bf, w))); }
         }
     }];
     free(rest);
@@ -4531,7 +4554,7 @@ static NSString *ChanName(NSString *uid, int c) {
     [self.plugs setNeedsDisplay:YES];
     // two rows of modules
     CGFloat top = 182, gap = 14, avail = S.height - top - 20 - gap, r1 = floor(avail * 0.53), r2 = avail - r1;
-    CGFloat compW = MIN(500, floor(W * 0.40)), eqW = W - compW - gap;
+    CGFloat compW = MIN(420, MAX(360, floor(W * 0.31))), eqW = W - compW - gap;   // the EQ gets the room: its log scale needs width up to 30k
     self.eqPanel.frame = NSMakeRect(x0, top, eqW, r1);
     self.compPanel.frame = NSMakeRect(x0 + eqW + gap, top, compW, r1);
     CGFloat y2 = top + r1 + gap, dynW = 246, fxW = 410, tubeW = W - dynW - fxW - 2 * gap;
@@ -4949,6 +4972,12 @@ static NSString *AppSub(NSString *b, BOOL playing, NSDictionary *spec) {
     [rows addObject:@{@"key": @"setup", @"name": SS(@"Вход и выход", @"Input & output"), @"sub": [NSString stringWithUTF8String:mona_device()].length ? [NSString stringWithUTF8String:mona_device()] : SS(@"микрофон не выбран", @"no microphone"),
                       @"icon": setupIcon, @"section": SS(@"Mona", @"Mona")}];
     [rows addObject:@{@"key": @"voice", @"name": SS(@"Микрофон", @"Microphone"), @"sub": SS(@"голос", @"voice"), @"icon": micIcon, @"section": SS(@"Голос", @"Voice")}];
+    const char *fixed = getenv("MONA_SNAPSHOT_APPS");           // tests: a fixed app list for pictures, so no one's running apps end up in them
+    if (fixed && !self.lastApps) {
+        NSMutableArray *fa = [NSMutableArray array];
+        for (NSString *b in [[NSString stringWithUTF8String:fixed] componentsSeparatedByString:@","]) if (b.length) [fa addObject:@{@"bundle": b, @"playing": @NO}];
+        self.lastApps = fa;
+    }
     if (@available(macOS 14.2, *)) if (!self.lastApps) self.lastApps = AudioApps();
     for (NSDictionary *e in self.lastApps) {
         NSString *b = e[@"bundle"];
@@ -4988,7 +5017,7 @@ static NSString *AppSub(NSString *b, BOOL playing, NSDictionary *spec) {
             __weak MonaSettings *wl = self;
             dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
                 NSArray *apps = AudioApps();
-                dispatch_async(dispatch_get_main_queue(), ^{ wl.lastApps = apps; [wl fillTargets]; });
+                dispatch_async(dispatch_get_main_queue(), ^{ if (getenv("MONA_SNAPSHOT_APPS")) return; wl.lastApps = apps; [wl fillTargets]; });
             });
         } else [self fillTargets];
     }
@@ -5064,9 +5093,10 @@ static NSString *AppSub(NSString *b, BOOL playing, NSDictionary *spec) {
     static double lastSpec;                                        // the spectrum keeps its 60 Hz smoothing
     if (!gDemoSignal && mm && now - lastSpec >= 1 / 62.0) { lastSpec = now; [self spectrum:mm voice:voice]; }
 }
-- (void)demoSpectrum {                                             // tests: a voice spectrum before and after the high-pass, as the analyser shows it
+- (void)demoSpectrum {
+    if (gSynthSpec) return;                                             // tests: a voice spectrum before and after the high-pass, as the analyser shows it
     for (int pass = 0; pass < 2; pass++) for (int i = 0; i < 256; i++) {
-        double f = 20 * pow(1000, (i + 0.5) / 256.0);
+        double f = SpecF((i + 0.5) / 256.0);
         double db = -40 - 2.2 * fabs(log2(f / 900));                                   // broad body of the voice
         double hp = pass ? 55 : 110;                                                   // pre: only the mic's own roll-off
         if (f < hp) db -= 22 * log2(hp / f);                                           // high-pass below ~100 Hz
@@ -5097,16 +5127,38 @@ static NSString *AppSub(NSString *b, BOOL playing, NSDictionary *spec) {
     float up = speed == 1 ? 0.25f : speed == 2 ? 0.4f : 0.6f, down = speed == 1 ? 0.3f : speed == 2 ? 0.55f : 0.9f;
     double tnow = CACurrentMediaTime();
     for (int i = 0; i < 256; i++) {
-        double f0 = 20 * pow(1000, i / 256.0), f1 = 20 * pow(1000, (i + 1) / 256.0);
-        int b0 = MAX(1, (int)(f0 / rate * n)), b1 = MAX(b0, (int)(f1 / rate * n));
+        double f0 = SpecF(i / 256.0), f1 = SpecF((i + 1) / 256.0);
+        double p0 = f0 / rate * n, p1 = f1 / rate * n, ny = n / 2.0 - 1;
         float m = 0;
-        for (int b = b0; b <= b1 && b < n / 2; b++) m = fmaxf(m, mag[b]);
+        if (p0 >= ny) m = 0;                                             // above Nyquist: nothing there
+        else if (floor(p1) > ceil(p0)) {                                 // the point covers whole bins: the loudest of them
+            for (int b = MAX(1, (int)ceil(p0)); b <= (int)floor(p1) && b < n / 2; b++) m = fmaxf(m, mag[b]);
+        } else {                                                         // narrower than a bin (the lows): in between two bins, on a dB scale
+            double pc = fmin(fmax(sqrt(p0 * p1), 1), ny);
+            int b = (int)floor(pc); double u = pc - b;
+            float la = log10f(mag[b] + 1e-12f), lb = log10f(mag[MIN(b + 1, n / 2 - 1)] + 1e-12f);
+            m = powf(10, (float)(la + (lb - la) * u));
+        }
         float db = 10 * log10f(m + 1e-12f) - norm + tilt * log2f((float)(sqrt(f0 * f1) / 1000));   // tilt around 1 kHz
         out[i] = db > out[i] ? out[i] + up * (db - out[i]) : fmaxf(db, out[i] - down);
         if (hold) {                                                      // peak hold: 2 s, then falls slowly
             if (out[i] >= _hold[i]) { _hold[i] = out[i]; _holdT[i] = (float)fmod(tnow, 100000); }
             else if (fmod(tnow, 100000) - _holdT[i] > 2) _hold[i] -= 0.15f;
         }
+    }
+}
+// tests: a made-up voice (140 Hz harmonics, a 30 Hz rumble, soft noise) through the real analyser path, into out
+- (void)fftSynth:(float *)out {
+    static float ring[MM_RING]; uint32_t w = 0; unsigned seed = 7;
+    for (int i = 0; i < 256; i++) out[i] = -120;
+    for (int frame = 0; frame < 30; frame++) {
+        for (int k = 0; k < 1600; k++, w++) {
+            double t = w / 48000.0, v = 0.02 * sin(2 * M_PI * 30 * t);
+            for (int h = 1; h <= 40; h++) v += 0.08 / h * sin(2 * M_PI * 140 * h * t + h);
+            seed = seed * 1103515245u + 12345u; v += 0.004 * ((seed >> 8 & 0xffff) / 32768.0 - 1);
+            ring[w % MM_RING] = (float)v;
+        }
+        [self fft:ring w:w rate:48000 into:out hold:NO];
     }
 }
 - (void)decay:(float *)a { for (int i = 0; i < 256; i++) a[i] = fmaxf(a[i] - 1.2f, -120); }
@@ -5223,6 +5275,7 @@ int mona_settings_main(const char *target) {
             for (NSString *f in [o componentsSeparatedByString:@","]) {
                 if ([f isEqual:@"piano"]) q.piano = YES;
                 else if ([f isEqual:@"pre"]) q.showPre = YES;
+                else if ([f isEqual:@"fft"]) { gSynthSpec = YES; [gSettings fftSynth:q.spec]; if (q.pre) memcpy(q.pre, q.spec, 256 * sizeof(float)); }   // the real analyser path, not the drawn demo
                 else if ([f isEqual:@"ext"]) { q.showExt = YES; q.extName = @"Spotify"; q.collide = YES; }
                 else if ([f hasPrefix:@"pick="]) {
                     NSMutableIndexSet *s2 = [NSMutableIndexSet indexSet];
