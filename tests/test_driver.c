@@ -52,11 +52,13 @@ int main(int argc, char **argv) {
 
     AudioObjectID devs[8]; UInt32 sz = sizeof devs;
     get(kAudioObjectPlugInObject, kAudioPlugInPropertyDeviceList, kAudioObjectPropertyScopeGlobal, devs, &sz);
-    CHECK(sz / 4 == 2, "plug-in publishes 2 devices (got %u)", sz / 4);
-    AudioObjectID mono = devs[0], feed = devs[1];
+    CHECK(sz / 4 == 3, "plug-in publishes 3 devices (got %u)", sz / 4);
+    AudioObjectID mono = devs[0], feed = devs[1], stereo = devs[2];
     char s[256];
-    str(mono, kAudioObjectPropertyName, s); CHECK(!strcmp(s, "Mona"), "device 1 name \"%s\"", s);
+    str(mono, kAudioObjectPropertyName, s); CHECK(!strcmp(s, "Mona Mono"), "device 1 name \"%s\"", s);
     str(feed, kAudioObjectPropertyName, s); CHECK(!strcmp(s, "Mona Feed"), "device 2 name \"%s\"", s);
+    str(stereo, kAudioObjectPropertyName, s); CHECK(!strcmp(s, "Mona Stereo"), "device 3 name \"%s\"", s);
+    str(mono, kAudioDevicePropertyDeviceUID, s); CHECK(!strcmp(s, "Mona_UID"), "Mono keeps UID Mona_UID (apps keep their choice)");
 
     AudioObjectID st[4];
     sz = sizeof st; get(mono, kAudioDevicePropertyStreams, kAudioObjectPropertyScopeInput, st, &sz);
@@ -74,6 +76,13 @@ int main(int argc, char **argv) {
     CHECK(f.mChannelsPerFrame == 1 && f.mBitsPerChannel == 32 && (f.mFormatFlags & kAudioFormatFlagIsFloat) && f.mSampleRate == 48000,
           "Mono stream: %u ch, %u-bit %s, %.0f Hz", f.mChannelsPerFrame, f.mBitsPerChannel,
           (f.mFormatFlags & kAudioFormatFlagIsFloat) ? "float" : "int", f.mSampleRate);
+    AudioObjectID stStream = 0; sz = sizeof stStream; get(stereo, kAudioDevicePropertyStreams, kAudioObjectPropertyScopeInput, &stStream, &sz);
+    sz = sizeof f; get(stStream, kAudioStreamPropertyVirtualFormat, kAudioObjectPropertyScopeGlobal, &f, &sz);
+    CHECK(f.mChannelsPerFrame == 2 && f.mBytesPerFrame == 8, "Stereo stream: %u ch", f.mChannelsPerFrame);
+    AudioObjectID fdStream = 0; sz = sizeof fdStream; get(feed, kAudioDevicePropertyStreams, kAudioObjectPropertyScopeOutput, &fdStream, &sz);
+    sz = sizeof f; get(fdStream, kAudioStreamPropertyVirtualFormat, kAudioObjectPropertyScopeGlobal, &f, &sz);
+    CHECK(f.mChannelsPerFrame == 3, "Feed stream: %u ch", f.mChannelsPerFrame);
+    CHECK(u32(stereo, kAudioDevicePropertyIsHidden, kAudioObjectPropertyScopeGlobal) == 0, "Stereo visible");
     CHECK(u32(monoStream, kAudioStreamPropertyDirection, kAudioObjectPropertyScopeGlobal) == 1, "Mono stream direction = input");
     CHECK(u32(mono, kAudioDevicePropertyIsHidden, kAudioObjectPropertyScopeGlobal) == 0, "Mono visible");
     CHECK(u32(feed, kAudioDevicePropertyIsHidden, kAudioObjectPropertyScopeGlobal) == 1, "Feed hidden");
@@ -98,7 +107,7 @@ int main(int argc, char **argv) {
     // Sample-rate change on Mono must be requested for both devices.
     Float64 nr = 44100; AudioObjectPropertyAddress ra = A(kAudioDevicePropertyNominalSampleRate, kAudioObjectPropertyScopeGlobal);
     (*D)->SetPropertyData(D, mono, 0, &ra, 0, NULL, sizeof nr, &nr);
-    CHECK(reqN == 2 && reqAct[0] == 44100 && reqAct[1] == 44100, "rate change requested for Mono and Feed (%d requests)", reqN);
+    CHECK(reqN == 3 && reqAct[0] == 44100 && reqAct[1] == 44100 && reqAct[2] == 44100, "rate change requested for all devices (%d requests)", reqN);
     for (int i = 0; i < reqN; i++) (*D)->PerformDeviceConfigurationChange(D, reqDev[i], reqAct[i], NULL);
     Float64 mr = 0; sz = sizeof mr; get(mono, kAudioDevicePropertyNominalSampleRate, kAudioObjectPropertyScopeGlobal, &mr, &sz);
     CHECK(mr == 44100, "Mono now %.0f Hz", mr);
@@ -114,16 +123,19 @@ int main(int argc, char **argv) {
 
     // Loopback.
     (*D)->StartIO(D, mono, 1); (*D)->StartIO(D, feed, 2);
-    float w[512], rd[512];
-    for (int i = 0; i < 512; i++) w[i] = (float)i / 512.0f;
+    float w[512], rd[512], w3[512 * 3], rs[1024];
+    for (int i = 0; i < 512; i++) { w[i] = (float)i / 512.0f; w3[3 * i] = w[i]; w3[3 * i + 1] = -w[i]; w3[3 * i + 2] = 0.5f * w[i]; }
     AudioServerPlugInIOCycleInfo ci; memset(&ci, 0, sizeof ci);
     ci.mOutputTime.mSampleTime = 1000000; ci.mInputTime.mSampleTime = 1000000;
     Boolean will = 0, inplace = 0;
     (*D)->WillDoIOOperation(D, mono, 1, kAudioServerPlugInIOOperationReadInput, &will, &inplace);
     CHECK(will && inplace, "Mono does ReadInput in place");
-    (*D)->DoIOOperation(D, feed, feed + 1, 2, kAudioServerPlugInIOOperationWriteMix, 512, &ci, w, NULL);
+    (*D)->DoIOOperation(D, feed, feed + 1, 2, kAudioServerPlugInIOOperationWriteMix, 512, &ci, w3, NULL);
     (*D)->DoIOOperation(D, mono, mono + 1, 1, kAudioServerPlugInIOOperationReadInput, 512, &ci, rd, NULL);
-    CHECK(!memcmp(w, rd, sizeof w), "Feed -> Mono loopback is bit-exact");
+    CHECK(!memcmp(w, rd, sizeof w), "Feed ch1 -> Mono loopback is bit-exact");
+    (*D)->DoIOOperation(D, stereo, stStream, 3, kAudioServerPlugInIOOperationReadInput, 512, &ci, rs, NULL);
+    int stok = 1; for (int i = 0; i < 512; i++) if (rs[2 * i] != -w[i] || rs[2 * i + 1] != 0.5f * w[i]) stok = 0;
+    CHECK(stok, "Feed ch2-3 -> Stereo L/R is bit-exact");
     ci.mInputTime.mSampleTime = 1000512;
     for (int i = 0; i < 512; i++) rd[i] = 1;
     (*D)->DoIOOperation(D, mono, mono + 1, 1, kAudioServerPlugInIOOperationReadInput, 512, &ci, rd, NULL);

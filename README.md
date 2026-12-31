@@ -32,7 +32,7 @@ for example the XLR jack your mic is plugged into. It needs no BlackHole, no Loo
 
 ## Features
 
-- **Any interface, any channel.** Choose the device and the input (shown with names like "Analogue 1") from the menu bar.
+- **Any interface, any channel.** Choose the device and the input (shown with names like "Analogue 1") in the window.
 - **Mix two inputs** into one, for example mic plus guitar.
 - **Gain and a soft limiter**, so a quiet mic still works with Krisp noise suppression.
 - **No clicks over long calls.** A drift-compensating resampler keeps the interface clock and the virtual mic in sync.
@@ -46,13 +46,24 @@ for example the XLR jack your mic is plugged into. It needs no BlackHole, no Loo
 2. The package is not notarized yet, so macOS may block it. Open **System Settings → Privacy & Security**,
    click **Open Anyway** next to Mona, and run the installer again.
 3. Click **Allow** when macOS asks for Microphone access for Mona.
-4. Click the <img src="assets/MonaTemplate@2x.png" height="14" alt="Mona icon"> icon in the menu bar,
-   then pick your **Input** and **Channel**.
-5. In Discord: **Settings → Voice & Video → Input Device → Mona**.
+4. Click the <img src="assets/MonaTemplate@2x.png" height="14" alt="Mona icon"> icon in the menu bar → **Open Mona** →
+   **Input & output**, then pick your **Interface** and **Voice channel**.
+5. In Discord: **Settings → Voice & Video → Input Device → Mona Mono**.
+   For OBS or recording pick **Mona Stereo**: your voice in the centre, apps in real stereo.
 
 When you log in, Mona starts on its own.
 
+<p align="center"><img src="assets/screenshots/voice.png" width="860" alt="The Mona window: microphone page"></p>
+<p align="center">
+  <img src="assets/screenshots/app.png" width="426" alt="An app page">
+  <img src="assets/screenshots/setup.png" width="426" alt="Input & output">
+</p>
+
 ## The menu
+
+The menu keeps what you reach for often. Everything you set once is in the window.
+
+<p align="center"><img src="assets/screenshots/menu.png" width="320" alt="The Mona menu"></p>
 
 <table>
   <tr>
@@ -64,24 +75,41 @@ When you log in, Mona starts on its own.
     <td>Live input meter, so you can see your voice arriving</td>
   </tr>
   <tr>
-    <td><strong>Input / Channel</strong></td>
-    <td>Any input device on your Mac and any of its channels</td>
+    <td><strong>Open Mona</strong></td>
+    <td>The window with every setting (below)</td>
   </tr>
   <tr>
-    <td><strong>Mix with</strong></td>
-    <td>Average a second channel into the mono signal</td>
-  </tr>
-  <tr>
-    <td><strong>Gain</strong></td>
-    <td>–6 to +30 dB</td>
-  </tr>
-  <tr>
-    <td><strong>Limiter</strong></td>
-    <td>Soft peak limiter at –1 dBFS</td>
+    <td><strong>Mute voice</strong></td>
+    <td>Mutes your voice everywhere, apps keep playing. Global shortcut <kbd>⌃⌥M</kbd>; the icon gets a slash</td>
   </tr>
   <tr>
     <td><strong>Enabled</strong></td>
-    <td>Off = Mona is silent and leaves the interface alone</td>
+    <td>Turns the bridge off; Mona stays silent and the interface is untouched</td>
+  </tr>
+  <tr>
+    <td><strong>App volume</strong></td>
+    <td>A slider (0–200 %, white up to 100 %, blue above) and a mute button for every app with sound, right in the menu. macOS 14.2+</td>
+  </tr>
+  <tr>
+    <td><strong>Stop recording</strong></td>
+    <td>Shown while a recording runs</td>
+  </tr>
+</table>
+
+## The window
+
+<table>
+  <tr>
+    <td><strong>Input &amp; output</strong></td>
+    <td>Interface, voice channel, a second channel mixed in (a guitar, or the loopback for the whole Mac sound), gain (–12 to +36 dB), limiter, voice also in Mona Stereo, input meter. <b>Hear yourself</b>: your processed voice in headphones. <b>Recorder</b>: Mona Stereo to a 32-bit WAV in Music → Mona. <b>Oscilloscope</b>: XY scope in the style of osci-render: Mona Stereo, the whole Mac sound, a single app or a channel pair; green or blue phosphor; hide panels <kbd>⌘B</kbd>, full screen with a double click</td>
+  </tr>
+  <tr>
+    <td><strong>Microphone</strong></td>
+    <td>Hand-tune the microphone and every app separately: noise gate, high-pass, 6-band EQ (bell or shelf per band, frequency, gain, Q, optional dynamics per band, solo), high-pass and low-pass 12/24/48 dB/oct, de-esser, compressor (threshold, ratio, attack, release, knee, makeup), tube compressor (model, drive, mix), voice pitch, lo-fi, chorus/flanger, delay, reverb, output level. Plus <strong>your own plugins</strong>: any Audio Unit effect installed on the Mac (up to 8 in a chain, after the built-in processing), each opened in its own editor. The window looks like a rack strip with knobs, a VU meter, a spectrum and level meters. Saved to <code>~/.config/mona/chains.conf</code>, applied live</td>
+  </tr>
+  <tr>
+    <td><strong>Each app</strong></td>
+    <td>On its own page: into <b>Mona Mono</b>, <b>Mona Stereo</b> or both, with its own level, and which output you hear it on (it goes silent elsewhere). Also the whole Mac sound via the interface loopback. macOS 14.2+; its volume on the Mac (0–200 %) and mute</td>
   </tr>
 </table>
 
@@ -108,7 +136,7 @@ Mona adds about **35 ms** of latency, which is small next to Discord's own 100�
 <summary><b>Krisp cuts my voice, but "Standard" noise suppression works</b></summary>
 
 Your input is too quiet. Discord runs Krisp *before* its automatic gain, so quiet speech gets treated as noise.
-Turn up the gain knob on your interface, or set **Gain → +12 dB** in Mona's menu.
+Turn up the gain knob on your interface, or set **Gain** to +12 dB in **Open Mona → Input & output**.
 </details>
 
 <details>

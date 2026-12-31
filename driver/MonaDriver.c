@@ -1,9 +1,10 @@
 // Mona AudioServerPlugIn
 //
-// Publishes two devices that share one clock and one ring buffer:
-//   * "Mona"  - visible, input only, 1 channel Float32 (44.1/48 kHz)
-//   * "Mona Feed"  - hidden,  output only, 1 channel Float32
-// Whatever is played into Feed at sample time T is read back by Mono at the
+// Publishes three devices that share one clock and one ring buffer:
+//   * "Mona Mono"   - visible, input only, 1 channel Float32 (44.1/48 kHz), for calls
+//   * "Mona Stereo" - visible, input only, 2 channels, for streaming and recording
+//   * "Mona Feed"   - hidden, output only, 3 channels: 1 = mono, 2-3 = stereo L/R
+// Whatever is played into Feed at sample time T is read back by Mono/Stereo at the
 // same sample time T. The user-space bridge (mona) captures the chosen
 // channel of a real interface and plays it into Feed. This avoids any IPC with
 // the coreaudiod sandbox: the plug-in never touches other hardware.
@@ -22,7 +23,9 @@
 #endif
 
 #define kManufacturer    "Mona"
-#define kMonoName        "Mona"
+#define kMonoName        "Mona Mono"
+#define kStereoName      "Mona Stereo"
+#define kStereoUID       "Mona_Stereo_UID"
 #define kMonoUID         "Mona_UID"
 #define kFeedName        "Mona Feed"
 #define kFeedUID         "Mona_Feed_UID"
@@ -34,7 +37,10 @@ enum {
     kObjMonoStream = 3,
     kObjFeed       = 4,
     kObjFeedStream = 5,
+    kObjStereo     = 6,
+    kObjStereoStream = 7,
 };
+#define kFeedChannels 3
 
 #define kRingFrames      65536u              // power of two, ~1.36 s at 48 kHz
 #define kPeriodFrames    16384u              // zero time stamp period
@@ -60,33 +66,36 @@ typedef struct {
 
 static DeviceState gMono = { kDefaultRate, 0, true };
 static DeviceState gFeed = { kDefaultRate, 0, true };
+static DeviceState gStereo = { kDefaultRate, 0, true };
 
-static float gRing[kRingFrames];
+static float gRing[kRingFrames * kFeedChannels];   // interleaved like Feed
 static _Atomic SInt64 gWriteEnd = 0;   // sample time just after the last frame Feed wrote (0 = nothing)
 
 static DeviceState *StateFor(AudioObjectID dev) {
     if (dev == kObjMono) return &gMono;
     if (dev == kObjFeed) return &gFeed;
+    if (dev == kObjStereo) return &gStereo;
     return NULL;
 }
 static AudioObjectID StreamFor(AudioObjectID dev) {
-    return dev == kObjMono ? kObjMonoStream : kObjFeedStream;
+    return dev == kObjMono ? kObjMonoStream : dev == kObjStereo ? kObjStereoStream : kObjFeedStream;
 }
 static AudioObjectID DeviceForStream(AudioObjectID s) {
-    return s == kObjMonoStream ? kObjMono : kObjFeed;
+    return s == kObjMonoStream ? kObjMono : s == kObjStereoStream ? kObjStereo : kObjFeed;
 }
-static bool IsDevice(AudioObjectID o) { return o == kObjMono || o == kObjFeed; }
-static bool IsStream(AudioObjectID o) { return o == kObjMonoStream || o == kObjFeedStream; }
+static bool IsDevice(AudioObjectID o) { return o == kObjMono || o == kObjFeed || o == kObjStereo; }
+static bool IsStream(AudioObjectID o) { return o == kObjMonoStream || o == kObjFeedStream || o == kObjStereoStream; }
+static UInt32 ChannelsOf(AudioObjectID dev) { return dev == kObjMono ? 1 : dev == kObjStereo ? 2 : kFeedChannels; }
 
-static void FillASBD(AudioStreamBasicDescription *f, Float64 rate) {
+static void FillASBD(AudioStreamBasicDescription *f, Float64 rate, UInt32 ch) {
     memset(f, 0, sizeof(*f));
     f->mSampleRate       = rate;
     f->mFormatID         = kAudioFormatLinearPCM;
     f->mFormatFlags      = kAudioFormatFlagIsFloat | kAudioFormatFlagsNativeEndian | kAudioFormatFlagIsPacked;
-    f->mBytesPerPacket   = 4;
+    f->mBytesPerPacket   = 4 * ch;
     f->mFramesPerPacket  = 1;
-    f->mBytesPerFrame    = 4;
-    f->mChannelsPerFrame = 1;
+    f->mBytesPerFrame    = 4 * ch;
+    f->mChannelsPerFrame = ch;
     f->mBitsPerChannel   = 32;
 }
 
@@ -225,14 +234,14 @@ static OSStatus PutIDs(const AudioObjectID *ids, UInt32 n, UInt32 inSize, UInt32
 
 static OSStatus GetPlugInProp(const AudioObjectPropertyAddress *a, UInt32 qSize, const void *q,
                               UInt32 inSize, UInt32 *outSize, void *out) {
-    static const AudioObjectID devs[] = { kObjMono, kObjFeed };
+    static const AudioObjectID devs[] = { kObjMono, kObjFeed, kObjStereo };
     switch (a->mSelector) {
     case kAudioObjectPropertyBaseClass:    PUT(AudioClassID, kAudioObjectClassID);
     case kAudioObjectPropertyClass:        PUT(AudioClassID, kAudioPlugInClassID);
     case kAudioObjectPropertyOwner:        PUT(AudioObjectID, kAudioObjectUnknown);
     case kAudioObjectPropertyManufacturer: PUT(CFStringRef, CFSTR(kManufacturer));
     case kAudioObjectPropertyOwnedObjects:
-    case kAudioPlugInPropertyDeviceList:   return PutIDs(devs, 2, inSize, outSize, out);
+    case kAudioPlugInPropertyDeviceList:   return PutIDs(devs, 3, inSize, outSize, out);
     case kAudioPlugInPropertyBoxList:      *outSize = 0; return 0;
     case kAudioPlugInPropertyResourceBundle: PUT(CFStringRef, CFSTR(""));
     case kAudioPlugInPropertyTranslateUIDToDevice: {
@@ -241,6 +250,7 @@ static OSStatus GetPlugInProp(const AudioObjectPropertyAddress *a, UInt32 qSize,
             CFStringRef uid = *(const CFStringRef *)q;
             if (uid && CFEqual(uid, CFSTR(kMonoUID))) r = kObjMono;
             else if (uid && CFEqual(uid, CFSTR(kFeedUID))) r = kObjFeed;
+            else if (uid && CFEqual(uid, CFSTR(kStereoUID))) r = kObjStereo;
         }
         PUT(AudioObjectID, r);
     }
@@ -251,15 +261,15 @@ static OSStatus GetPlugInProp(const AudioObjectPropertyAddress *a, UInt32 qSize,
 static OSStatus GetDeviceProp(AudioObjectID dev, const AudioObjectPropertyAddress *a,
                               UInt32 inSize, UInt32 *outSize, void *out) {
     DeviceState *st = StateFor(dev);
-    bool mono = dev == kObjMono;
-    // Mono has only an input stream, Feed only an output stream.
+    bool mono = dev == kObjMono, stereo = dev == kObjStereo, input = mono || stereo;
+    // Mono and Stereo have only an input stream, Feed only an output stream.
     bool scopeOK = a->mScope == kAudioObjectPropertyScopeGlobal ||
-                   (mono ? a->mScope == kAudioObjectPropertyScopeInput : a->mScope == kAudioObjectPropertyScopeOutput);
+                   (input ? a->mScope == kAudioObjectPropertyScopeInput : a->mScope == kAudioObjectPropertyScopeOutput);
     switch (a->mSelector) {
     case kAudioObjectPropertyBaseClass:    PUT(AudioClassID, kAudioObjectClassID);
     case kAudioObjectPropertyClass:        PUT(AudioClassID, kAudioDeviceClassID);
     case kAudioObjectPropertyOwner:        PUT(AudioObjectID, kObjPlugIn);
-    case kAudioObjectPropertyName:         PUT(CFStringRef, mono ? CFSTR(kMonoName) : CFSTR(kFeedName));
+    case kAudioObjectPropertyName:         PUT(CFStringRef, mono ? CFSTR(kMonoName) : stereo ? CFSTR(kStereoName) : CFSTR(kFeedName));
     case kAudioObjectPropertyManufacturer: PUT(CFStringRef, CFSTR(kManufacturer));
     case kAudioObjectPropertyOwnedObjects:
     case kAudioDevicePropertyStreams: {
@@ -267,7 +277,7 @@ static OSStatus GetDeviceProp(AudioObjectID dev, const AudioObjectPropertyAddres
         return PutIDs(&s, scopeOK ? 1 : 0, inSize, outSize, out);
     }
     case kAudioObjectPropertyControlList:  *outSize = 0; return 0;
-    case kAudioDevicePropertyDeviceUID:    PUT(CFStringRef, mono ? CFSTR(kMonoUID) : CFSTR(kFeedUID));
+    case kAudioDevicePropertyDeviceUID:    PUT(CFStringRef, mono ? CFSTR(kMonoUID) : stereo ? CFSTR(kStereoUID) : CFSTR(kFeedUID));
     case kAudioDevicePropertyModelUID:     PUT(CFStringRef, CFSTR(kModelUID));
     case kAudioDevicePropertyTransportType: PUT(UInt32, kAudioDeviceTransportTypeVirtual);
     case kAudioDevicePropertyRelatedDevices: return PutIDs(&dev, 1, inSize, outSize, out);
@@ -278,7 +288,7 @@ static OSStatus GetDeviceProp(AudioObjectID dev, const AudioObjectPropertyAddres
         PUT(UInt32, r);
     }
     case kAudioDevicePropertyDeviceCanBeDefaultDevice:
-        PUT(UInt32, (mono && a->mScope == kAudioObjectPropertyScopeInput) ? 1 : 0);
+        PUT(UInt32, (input && a->mScope == kAudioObjectPropertyScopeInput) ? 1 : 0);
     case kAudioDevicePropertyDeviceCanBeDefaultSystemDevice: PUT(UInt32, 0);
     case kAudioDevicePropertyLatency:      PUT(UInt32, 0);
     case kAudioDevicePropertySafetyOffset: PUT(UInt32, 0);
@@ -294,24 +304,27 @@ static OSStatus GetDeviceProp(AudioObjectID dev, const AudioObjectPropertyAddres
         *outSize = n * sizeof(AudioValueRange);
         return 0;
     }
-    case kAudioDevicePropertyIsHidden:     PUT(UInt32, mono ? 0 : MONA_FEED_HIDDEN);
+    case kAudioDevicePropertyIsHidden:     PUT(UInt32, input ? 0 : MONA_FEED_HIDDEN);
     case kAudioDevicePropertyZeroTimeStampPeriod: PUT(UInt32, kPeriodFrames);
     case kAudioDevicePropertyClockIsStable: PUT(UInt32, 1);
     case kAudioDevicePropertyConfigurationApplication: PUT(CFStringRef, CFSTR("com.apple.audio.AudioMIDISetup"));
     case kAudioDevicePropertyPreferredChannelsForStereo: {
         if (inSize < 2 * sizeof(UInt32)) return kAudioHardwareBadPropertySizeError;
-        ((UInt32 *)out)[0] = 1; ((UInt32 *)out)[1] = 1;
+        ((UInt32 *)out)[0] = 1; ((UInt32 *)out)[1] = mono ? 1 : 2;
         *outSize = 2 * sizeof(UInt32);
         return 0;
     }
     case kAudioDevicePropertyPreferredChannelLayout: {
-        UInt32 sz = (UInt32)(offsetof(AudioChannelLayout, mChannelDescriptions) + sizeof(AudioChannelDescription));
+        UInt32 nch = ChannelsOf(dev);
+        UInt32 sz = (UInt32)(offsetof(AudioChannelLayout, mChannelDescriptions) + nch * sizeof(AudioChannelDescription));
         if (inSize < sz) return kAudioHardwareBadPropertySizeError;
         AudioChannelLayout *l = out;
         memset(l, 0, sz);
         l->mChannelLayoutTag = kAudioChannelLayoutTag_UseChannelDescriptions;
-        l->mNumberChannelDescriptions = 1;
-        l->mChannelDescriptions[0].mChannelLabel = kAudioChannelLabel_Mono;
+        l->mNumberChannelDescriptions = nch;
+        static const AudioChannelLabel feedLabels[kFeedChannels] = { kAudioChannelLabel_Mono, kAudioChannelLabel_Left, kAudioChannelLabel_Right };
+        for (UInt32 i = 0; i < nch; i++)
+            l->mChannelDescriptions[i].mChannelLabel = mono ? kAudioChannelLabel_Mono : stereo ? (i ? kAudioChannelLabel_Right : kAudioChannelLabel_Left) : feedLabels[i];
         *outSize = sz;
         return 0;
     }
@@ -323,13 +336,13 @@ static OSStatus GetStreamProp(AudioObjectID s, const AudioObjectPropertyAddress 
                               UInt32 inSize, UInt32 *outSize, void *out) {
     AudioObjectID dev = DeviceForStream(s);
     DeviceState *st = StateFor(dev);
-    bool input = s == kObjMonoStream;
+    bool input = s != kObjFeedStream;
     switch (a->mSelector) {
     case kAudioObjectPropertyBaseClass:    PUT(AudioClassID, kAudioObjectClassID);
     case kAudioObjectPropertyClass:        PUT(AudioClassID, kAudioStreamClassID);
     case kAudioObjectPropertyOwner:        PUT(AudioObjectID, dev);
     case kAudioObjectPropertyOwnedObjects: *outSize = 0; return 0;
-    case kAudioObjectPropertyName:         PUT(CFStringRef, input ? CFSTR("Mono In") : CFSTR("Feed Out"));
+    case kAudioObjectPropertyName:         PUT(CFStringRef, s == kObjMonoStream ? CFSTR("Mono In") : s == kObjStereoStream ? CFSTR("Stereo In") : CFSTR("Feed Out"));
     case kAudioStreamPropertyIsActive: {
         pthread_mutex_lock(&gLock); UInt32 r = st->streamActive; pthread_mutex_unlock(&gLock);
         PUT(UInt32, r);
@@ -342,7 +355,7 @@ static OSStatus GetStreamProp(AudioObjectID s, const AudioObjectPropertyAddress 
     case kAudioStreamPropertyPhysicalFormat: {
         if (inSize < sizeof(AudioStreamBasicDescription)) return kAudioHardwareBadPropertySizeError;
         pthread_mutex_lock(&gLock); Float64 r = st->rate; pthread_mutex_unlock(&gLock);
-        FillASBD(out, r);
+        FillASBD(out, r, ChannelsOf(dev));
         *outSize = sizeof(AudioStreamBasicDescription);
         return 0;
     }
@@ -352,7 +365,7 @@ static OSStatus GetStreamProp(AudioObjectID s, const AudioObjectPropertyAddress 
         if (n > kRateCount) n = kRateCount;
         AudioStreamRangedDescription *r = out;
         for (UInt32 i = 0; i < n; i++) {
-            FillASBD(&r[i].mFormat, kRates[i]);
+            FillASBD(&r[i].mFormat, kRates[i], ChannelsOf(dev));
             r[i].mSampleRateRange.mMinimum = kRates[i];
             r[i].mSampleRateRange.mMaximum = kRates[i];
         }
@@ -410,16 +423,17 @@ static OSStatus CM_GetPropertyData(AudioServerPlugInDriverRef d, AudioObjectID o
     return GetProp(obj, a, qSize, q, inSize, outSize, out);
 }
 
-// Both devices must run at the same rate for the loopback to line up, so a
-// rate change on either one is requested for both.
+// All devices must run at the same rate for the loopback to line up, so a
+// rate change on any one is requested for all.
 static OSStatus RequestRate(Float64 rate) {
     if (!RateSupported(rate)) return kAudioDeviceUnsupportedFormatError;
     if (!gHost) return kAudioHardwareNotRunningError;
     pthread_mutex_lock(&gLock);
-    bool monoDiff = gMono.rate != rate, feedDiff = gFeed.rate != rate;
+    bool monoDiff = gMono.rate != rate, feedDiff = gFeed.rate != rate, stDiff = gStereo.rate != rate;
     pthread_mutex_unlock(&gLock);
     if (monoDiff) gHost->RequestDeviceConfigurationChange(gHost, kObjMono, (UInt64)rate, NULL);
     if (feedDiff) gHost->RequestDeviceConfigurationChange(gHost, kObjFeed, (UInt64)rate, NULL);
+    if (stDiff)   gHost->RequestDeviceConfigurationChange(gHost, kObjStereo, (UInt64)rate, NULL);
     return 0;
 }
 
@@ -444,7 +458,7 @@ static OSStatus CM_SetPropertyData(AudioServerPlugInDriverRef d, AudioObjectID o
                           a->mSelector == kAudioStreamPropertyPhysicalFormat)) {
         if (inSize != sizeof(AudioStreamBasicDescription)) return kAudioHardwareBadPropertySizeError;
         const AudioStreamBasicDescription *f = in;
-        if (f->mFormatID != kAudioFormatLinearPCM || f->mChannelsPerFrame != 1 || f->mBitsPerChannel != 32 ||
+        if (f->mFormatID != kAudioFormatLinearPCM || f->mChannelsPerFrame != ChannelsOf(DeviceForStream(obj)) || f->mBitsPerChannel != 32 ||
             (f->mFormatFlags & kAudioFormatFlagIsFloat) == 0)
             return kAudioDeviceUnsupportedFormatError;
         return RequestRate(f->mSampleRate);
@@ -497,7 +511,7 @@ static OSStatus CM_WillDoIOOperation(AudioServerPlugInDriverRef d, AudioObjectID
                                      Boolean *outWill, Boolean *outInPlace) {
     (void)client;
     if (d != gDriverRef || !IsDevice(dev)) return kAudioHardwareBadObjectError;
-    bool will = (dev == kObjMono && op == kAudioServerPlugInIOOperationReadInput) ||
+    bool will = ((dev == kObjMono || dev == kObjStereo) && op == kAudioServerPlugInIOOperationReadInput) ||
                 (dev == kObjFeed && op == kAudioServerPlugInIOOperationWriteMix);
     if (outWill) *outWill = will;
     if (outInPlace) *outInPlace = true;
@@ -526,21 +540,27 @@ static OSStatus CM_DoIOOperation(AudioServerPlugInDriverRef d, AudioObjectID dev
         SInt64 end = atomic_load(&gWriteEnd);
         if (end > 0 && t > end) {                       // gap since last write: silence it
             SInt64 gap = t - end; if (gap > (SInt64)kRingFrames) gap = kRingFrames;
-            for (SInt64 i = 0; i < gap; i++) gRing[(UInt64)(end + i) & mask] = 0.0f;
+            for (SInt64 i = 0; i < gap; i++)
+                for (UInt32 c = 0; c < kFeedChannels; c++) gRing[((UInt64)(end + i) & mask) * kFeedChannels + c] = 0.0f;
         }
-        for (UInt32 i = 0; i < frames; i++) gRing[(UInt64)(t + i) & mask] = buf[i];
+        for (UInt32 i = 0; i < frames; i++)
+            for (UInt32 c = 0; c < kFeedChannels; c++) gRing[((UInt64)(t + i) & mask) * kFeedChannels + c] = buf[i * kFeedChannels + c];
         atomic_store(&gWriteEnd, t + (SInt64)frames);
         return 0;
     }
 
-    if (dev == kObjMono && op == kAudioServerPlugInIOOperationReadInput) {
+    if ((dev == kObjMono || dev == kObjStereo) && op == kAudioServerPlugInIOOperationReadInput) {
         SInt64 t = (SInt64)ci->mInputTime.mSampleTime;
         SInt64 end = atomic_load(&gWriteEnd);
-        bool sameRate = gMono.rate == gFeed.rate;
+        bool stereo = dev == kObjStereo;
+        bool sameRate = (stereo ? gStereo.rate : gMono.rate) == gFeed.rate;
         SInt64 oldest = end - (SInt64)kRingFrames + 1024;
         for (UInt32 i = 0; i < frames; i++) {
             SInt64 f = t + (SInt64)i;
-            buf[i] = (sameRate && end > 0 && f < end && f >= oldest) ? gRing[(UInt64)f & mask] : 0.0f;
+            bool ok = sameRate && end > 0 && f < end && f >= oldest;
+            const float *fr = &gRing[((UInt64)f & mask) * kFeedChannels];
+            if (stereo) { buf[2 * i] = ok ? fr[1] : 0.0f; buf[2 * i + 1] = ok ? fr[2] : 0.0f; }
+            else buf[i] = ok ? fr[0] : 0.0f;
         }
         return 0;
     }

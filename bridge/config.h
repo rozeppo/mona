@@ -6,7 +6,15 @@
 //   "gain_db": 0.0,
 //   "limiter": true,
 //   "buffer_frames": 256,    IO buffer of the virtual feed (256 or 512)
-//   "enabled": true          false = bridge off, Mona stays silent and the source is untouched
+//   "enabled": true,         false = bridge off, Mona stays silent and the source is untouched
+//   "apps": "",              "bundle,dest,gainDb;..." app sound into the mics; dest m = Mona Mono,
+//                            s = Mona Stereo, ms = both
+//   "routes": "",            "bundle=outputUID;..." play an app on another output (muted elsewhere)
+//   "stereo_voice": true,    the voice is also in Mona Stereo (centre)
+//   "muted": false,          voice muted (apps keep playing)
+//   "record": false,         record Mona Stereo to ~/Music/Mona/*.wav
+//   "monitor": ""            output UID to hear the processed voice on ("" = off)
+// The processing of the voice and the apps is in chains.conf (chain.h).
 // }
 #pragma once
 #include <ctype.h>
@@ -25,11 +33,17 @@ typedef struct {
     bool   limiter;
     int    buffer_frames;
     bool   enabled;
+    char   apps[2048];
+    char   routes[2048];
+    bool   stereo_voice;
+    bool   muted;
+    bool   record;
+    char   monitor[256];
 } cm_config;
 
 static inline void cfg_defaults(cm_config *c) {
     memset(c, 0, sizeof(*c));
-    c->channel = 1; c->mix_channel = 0; c->gain_db = 0.0; c->limiter = true; c->buffer_frames = 256; c->enabled = true;
+    c->channel = 1; c->mix_channel = 0; c->gain_db = 0.0; c->limiter = true; c->buffer_frames = 256; c->enabled = true; c->stereo_voice = true;
 }
 
 static inline void cfg_dir(char *out, size_t n) {
@@ -94,7 +108,7 @@ static inline bool cfg_load(cm_config *c) {
     char path[1100]; cfg_path(path, sizeof path, "config.json");
     FILE *f = fopen(path, "r");
     if (!f) return false;
-    char js[8192]; size_t n = fread(js, 1, sizeof js - 1, f); js[n] = 0; fclose(f);
+    char js[16384]; size_t n = fread(js, 1, sizeof js - 1, f); js[n] = 0; fclose(f);
     double v;
     json_str(js, "device", c->device, sizeof c->device);
     v = c->channel;       json_num(js, "channel", &v);       c->channel = (int)v;
@@ -102,6 +116,12 @@ static inline bool cfg_load(cm_config *c) {
     json_num(js, "gain_db", &c->gain_db);
     json_bool(js, "limiter", &c->limiter);
     json_bool(js, "enabled", &c->enabled);
+    json_str(js, "apps", c->apps, sizeof c->apps);
+    json_bool(js, "stereo_voice", &c->stereo_voice);
+    json_bool(js, "muted", &c->muted);
+    json_bool(js, "record", &c->record);
+    json_str(js, "monitor", c->monitor, sizeof c->monitor);
+    json_str(js, "routes", c->routes, sizeof c->routes);
     v = c->buffer_frames; json_num(js, "buffer_frames", &v); c->buffer_frames = (int)v;
     cfg_sanitize(c);
     return true;
@@ -138,11 +158,17 @@ static inline bool cfg_save(const cm_config *c) {
     if (mkdir_p(dir) != 0) return false;
     char path[1100]; cfg_path(path, sizeof path, "config.json");
     char dev[600]; json_escape(c->device, dev, sizeof dev);
-    char js[2048];
+    char apps[4200]; json_escape(c->apps, apps, sizeof apps);
+    char routes[4200]; json_escape(c->routes, routes, sizeof routes);
+    char mon[600]; json_escape(c->monitor, mon, sizeof mon);
+    char js[12288];
     snprintf(js, sizeof js,
              "{\n  \"device\": \"%s\",\n  \"channel\": %d,\n  \"mix_channel\": %d,\n"
-             "  \"gain_db\": %.1f,\n  \"limiter\": %s,\n  \"buffer_frames\": %d,\n  \"enabled\": %s\n}\n",
+             "  \"gain_db\": %.1f,\n  \"limiter\": %s,\n  \"buffer_frames\": %d,\n  \"enabled\": %s,\n"
+             "  \"apps\": \"%s\",\n  \"routes\": \"%s\",\n  \"stereo_voice\": %s,\n  \"muted\": %s,\n"
+             "  \"record\": %s,\n  \"monitor\": \"%s\"\n}\n",
              dev, c->channel, c->mix_channel, c->gain_db, c->limiter ? "true" : "false", c->buffer_frames,
-             c->enabled ? "true" : "false");
+             c->enabled ? "true" : "false", apps, routes, c->stereo_voice ? "true" : "false",
+             c->muted ? "true" : "false", c->record ? "true" : "false", mon);
     return write_file_atomic(path, js);
 }

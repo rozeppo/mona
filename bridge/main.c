@@ -18,10 +18,16 @@
 #include "config.h"
 #include "dsp.h"
 #include "mona.h"
+#include "apps.h"
+#include "extras.h"
+#include "chain.h"
+#include "meters.h"
+#include "plughost.h"
 
-#define CM_VERSION      "1.0.1"
+#define CM_VERSION      "1.3.0"
 #define kMonoUID        "Mona_UID"
 #define kFeedUID        "Mona_Feed_UID"
+#define kStereoUID      "Mona_Stereo_UID"
 #define kDriverBundleID "com.github.mona.driver"
 #define kAgentLabel     "com.github.mona.bridge"
 #define kAgentPlist     "/Library/LaunchAgents/com.github.mona.bridge.plist"
@@ -37,6 +43,11 @@ static void logf_(const char *fmt, ...) {
     va_list ap;
     va_start(ap, fmt); fprintf(stderr, "[%s] ", ts); vfprintf(stderr, fmt, ap); fputc('\n', stderr); va_end(ap);
     if (gLog) { va_start(ap, fmt); fprintf(gLog, "[%s] ", ts); vfprintf(gLog, fmt, ap); fputc('\n', gLog); fflush(gLog); va_end(ap); }
+}
+
+void logf_ext(const char *fmt, ...) {   // for apps.m
+    char msg[1024]; va_list ap; va_start(ap, fmt); vsnprintf(msg, sizeof msg, fmt, ap); va_end(ap);
+    logf_("%s", msg);
 }
 
 // ------------------------------------------------------------------ HAL helpers
@@ -75,6 +86,18 @@ static void channel_name(AudioObjectID dev, UInt32 ch, char *out, size_t n) {
 
 static UInt32 input_channels(AudioObjectID dev) {
     AudioObjectPropertyAddress a = addr(kAudioDevicePropertyStreamConfiguration, kAudioObjectPropertyScopeInput);
+    UInt32 sz = 0;
+    if (AudioObjectGetPropertyDataSize(dev, &a, 0, NULL, &sz) != noErr || sz == 0) return 0;
+    AudioBufferList *bl = malloc(sz);
+    UInt32 total = 0;
+    if (AudioObjectGetPropertyData(dev, &a, 0, NULL, &sz, bl) == noErr)
+        for (UInt32 i = 0; i < bl->mNumberBuffers; i++) total += bl->mBuffers[i].mNumberChannels;
+    free(bl);
+    return total;
+}
+
+static UInt32 output_channels(AudioObjectID dev) {
+    AudioObjectPropertyAddress a = addr(kAudioDevicePropertyStreamConfiguration, kAudioObjectPropertyScopeOutput);
     UInt32 sz = 0;
     if (AudioObjectGetPropertyDataSize(dev, &a, 0, NULL, &sz) != noErr || sz == 0) return 0;
     AudioBufferList *bl = malloc(sz);
@@ -135,7 +158,7 @@ static AudioObjectID device_by_uid(const char *uid) {
 
 static bool is_ours(AudioObjectID dev) {
     char uid[256]; get_str(dev, kAudioDevicePropertyDeviceUID, uid, sizeof uid);
-    return !strcmp(uid, kMonoUID) || !strcmp(uid, kFeedUID);
+    return !strcmp(uid, kMonoUID) || !strcmp(uid, kFeedUID) || !strcmp(uid, kStereoUID);
 }
 
 // Config "device": exact UID, then exact name (case-insensitive), then substring.
@@ -174,6 +197,14 @@ typedef struct {
     double srcRate, dstRate;
     UInt32 srcBuf, dstBuf;
     char srcName[256], srcUID[256];
+    cm_shaper outM, outL, outR;        // final limiters of Mona Mono and Mona Stereo L/R
+    // live settings (written by the engine thread, read by the IOProcs)
+    volatile bool muted, stereoVoice;
+    float inGain;                      // input gain (linear), before the chain
+    chain_coefs vco[2];                // voice chain, double-buffered: the engine designs the idle one
+    _Atomic int vci;
+    chain_state vst;                   // IOProc state
+    float voiceGain;                   // mute ramp
 } Bridge;
 
 static Bridge gB;
@@ -202,6 +233,8 @@ static inline bool locate(const AudioBufferList *bl, int ch, const float **ptr, 
     return false;
 }
 
+static ph_holder gVPlug;               // the voice's Audio Unit effects (outside gB: bridge_start clears gB)
+
 static OSStatus src_proc(AudioObjectID dev, const AudioTimeStamp *now, const AudioBufferList *in,
                          const AudioTimeStamp *inTime, AudioBufferList *out, const AudioTimeStamp *outTime, void *ctx) {
     (void)dev; (void)now; (void)inTime; (void)out; (void)outTime; (void)ctx;
@@ -209,23 +242,53 @@ static OSStatus src_proc(AudioObjectID dev, const AudioTimeStamp *now, const Aud
     if (!in || !locate(in, gB.ch0, &a, &sa, &fa)) return noErr;
     if (gB.ch1 >= 0 && locate(in, gB.ch1, &b, &sb, &fb) && fb < fa) fa = fb;
     atomic_fetch_add_explicit(&gB.srcCycles, 1, memory_order_relaxed);
-    float tmp[1024], peak = 0;
+    float tmp[1024], pre[1024], peak = 0;
+    const chain_coefs *vc = &gB.vco[atomic_load_explicit(&gB.vci, memory_order_acquire)];
+    const float ig = gB.inGain;
+    float opk = 0, ims = 0, oms = 0;
+    mona_meters *mm = gMM;
     for (UInt32 done = 0; done < fa;) {
         UInt32 n = fa - done; if (n > 1024) n = 1024;
         for (UInt32 i = 0; i < n; i++) {
             float x = a[(done + i) * sa];
             if (b) x = 0.5f * (x + b[(done + i) * sb]);
             float ax = fabsf(x); if (ax > peak) peak = ax;
-            tmp[i] = cm_shape(&gB.shaper, x);
+            x *= ig; ims += x * x;
+            pre[i] = x;
+            tmp[i] = chain_run(vc, &gB.vst, x);        // gate, pitch, EQ, de-esser, compressor, tube, effects
+        }
+        { float *io[1] = {tmp}; ph_process(&gVPlug, io, 1, n); }   // the user's plugins
+        for (UInt32 i = 0; i < n; i++) {
+            tmp[i] = cm_shape(&gB.shaper, tmp[i]);      // limiter
+            float ay = fabsf(tmp[i]); if (ay > opk) opk = ay; oms += tmp[i] * tmp[i];
+        }
+        if (mm) {
+            uint32_t rw = atomic_load_explicit(&mm->ring_w, memory_order_relaxed);
+            for (UInt32 i = 0; i < n; i++) { mm->ring[(rw + i) % MM_RING] = tmp[i]; mm->ring_pre[(rw + i) % MM_RING] = pre[i]; }
+            atomic_store_explicit(&mm->ring_w, rw + n, memory_order_release);
         }
         UInt32 w = cm_ring_write(&gB.ring, tmp, n);
         if (w < n) atomic_fetch_add_explicit(&gB.overruns, 1, memory_order_relaxed);
         done += n;
     }
     note_peak(peak);
+    if (mm && fa) {
+        float r = (float)gB.srcRate;
+        mm->rate = r;
+        mm_peak(&mm->in_pk, peak * ig, fa, r); mm_ms(&mm->in_rms, ims / fa, fa, r);
+        mm_peak(&mm->out_pk, opk, fa, r);      mm_ms(&mm->out_rms, oms / fa, fa, r);
+        mm->comp_in = 20.0f * log10f(gB.vst.cEnv + 1e-9f);
+        mm->comp_gr = vc->comp ? gB.vst.lastGrDb : 0;
+        mm->tube_gr = vc->tube ? gB.vst.tube.lastGrDb : 0;
+        mm->ds_gr = vc->ds ? gB.vst.dsGrDb : 0;
+        mm->gate = vc->gate ? gB.vst.gGain : 1;
+        for (int b = 0; b < 6; b++) mm->eq_dyn[b] = vc->dyn[b] ? gB.vst.bDyn[b] : 0;
+        mm->t = mm_now();
+    }
     return noErr;
 }
 
+// Feed channel 1 = Mona Mono, 2-3 = Mona Stereo L/R (a 1-channel Feed is an older driver).
 static OSStatus feed_proc(AudioObjectID dev, const AudioTimeStamp *now, const AudioBufferList *in,
                           const AudioTimeStamp *inTime, AudioBufferList *out, const AudioTimeStamp *outTime, void *ctx) {
     (void)dev; (void)now; (void)in; (void)inTime; (void)outTime; (void)ctx;
@@ -236,22 +299,86 @@ static OSStatus feed_proc(AudioObjectID dev, const AudioTimeStamp *now, const Au
     float *dst = ob->mData;
     if (!dst) return noErr;
     atomic_fetch_add_explicit(&gB.feedCycles, 1, memory_order_relaxed);
-    float tmp[4096];
+    float v[512], mono[512], lr[1024];
+    const float target = gB.muted ? 0.0f : 1.0f, ramp = 1.0f / (0.01f * (float)gB.dstRate);   // 10 ms mute ramp
+    const bool sv = gB.stereoVoice;
     for (UInt32 done = 0; done < frames;) {
-        UInt32 n = frames - done; if (n > 4096) n = 4096;
-        cm_rs_pull(&gB.rs, &gB.ring, tmp, n);
-        for (UInt32 i = 0; i < n; i++)
-            for (UInt32 c = 0; c < nch; c++) dst[(done + i) * nch + c] = tmp[i];
+        UInt32 n = frames - done; if (n > 512) n = 512;
+        cm_rs_pull(&gB.rs, &gB.ring, v, n);
+        for (UInt32 i = 0; i < n; i++) {
+            if (gB.voiceGain < target) { gB.voiceGain += ramp; if (gB.voiceGain > target) gB.voiceGain = target; }
+            else if (gB.voiceGain > target) { gB.voiceGain -= ramp; if (gB.voiceGain < target) gB.voiceGain = target; }
+            float x = v[i] * gB.voiceGain;
+            mono[i] = x; lr[2 * i] = lr[2 * i + 1] = sv ? x : 0.0f;
+        }
+        mona_mon_push(mono, n);                      // hear yourself: voice only, after mute
+        bool apps = mona_apps_mix(mono, lr, n);
+        for (UInt32 i = 0; i < n; i++) {
+            float *f = dst + (size_t)(done + i) * nch;
+            f[0] = apps ? cm_shape(&gB.outM, mono[i]) : mono[i];
+            if (nch >= 3) {
+                f[1] = apps ? cm_shape(&gB.outL, lr[2 * i]) : lr[2 * i];
+                f[2] = apps ? cm_shape(&gB.outR, lr[2 * i + 1]) : lr[2 * i + 1];
+                for (UInt32 c = 3; c < nch; c++) f[c] = 0;
+            } else for (UInt32 c = 1; c < nch; c++) f[c] = mono[i];
+            if (nch >= 3) { lr[2 * i] = f[1]; lr[2 * i + 1] = f[2]; }
+        }
+        mona_rec_push(lr, n);
         done += n;
     }
     return noErr;
 }
 
+// Settings that apply without restarting the bridge.
+static void bridge_live(const cm_config *c) {
+    gB.muted = c->muted;
+    gB.stereoVoice = c->stereo_voice;
+}
+
+// Nanosecond mtime: menu clicks can rewrite the config several times a second.
+static int64_t file_mtime(const char *p) {
+    struct stat st;
+    if (stat(p, &st) != 0) return 0;
+    return (int64_t)st.st_mtimespec.tv_sec * 1000000000LL + st.st_mtimespec.tv_nsec;
+}
+
+// chains.conf: the hand-tuned processing of the voice and of the apps.
+static chain_file gChains;
+static int64_t gChainsTime = -1;
+static void chains_apply(void) {
+    mona_apps_set_chains(&gChains);                 // routes run without the voice bridge too
+    if (!gB.running) return;
+    chain_entry *ve = chain_entry_find(&gChains, "voice", false);
+    chain_params *v = ve ? &ve->p : NULL, d;
+    if (!v) { chain_defaults(&d); v = &d; }
+    ph_update(&gVPlug, ve, gB.srcRate, 1);
+    int idle = 1 - atomic_load(&gB.vci);
+    chain_design(&gB.vco[idle], v, gB.srcRate);
+    atomic_store_explicit(&gB.vci, idle, memory_order_release);
+}
+static void chains_poll(bool force) {
+    char path[1100]; cfg_path(path, sizeof path, "chains.conf");
+    int64_t mt = file_mtime(path);
+    if (mt == gChainsTime && !force) return;
+    gChainsTime = mt;
+    char *txt = calloc(1, 65536);
+    FILE *f = fopen(path, "r");
+    if (f) { fread(txt, 1, 65535, f); fclose(f); }
+    chain_parse(&gChains, txt);
+    free(txt);
+    chains_apply();
+    logf_("processing chains loaded (%d)", gChains.n);
+}
+
 static void bridge_stop(void) {
     if (!gB.running) return;
+    mona_apps_stop();
+    mona_mon_stop();
+    mona_rec_stop();
     if (gB.srcProc) { AudioDeviceStop(gB.src, gB.srcProc); AudioDeviceDestroyIOProcID(gB.src, gB.srcProc); }
     if (gB.feedProc) { AudioDeviceStop(gB.feed, gB.feedProc); AudioDeviceDestroyIOProcID(gB.feed, gB.feedProc); }
     gB.srcProc = gB.feedProc = NULL;
+    ph_release(&gVPlug);
     cm_ring_free(&gB.ring);
     gB.running = false;
     logf_("bridge stopped");
@@ -281,7 +408,15 @@ static const char *bridge_start(const cm_config *c, AudioObjectID src, AudioObje
 
     // Target fill: one source block + one feed block (in source frames), x1.5, + 2 ms.
     double target = 1.5 * (gB.srcBuf + gB.dstBuf * gB.srcRate / gB.dstRate) + 0.002 * gB.srcRate;
-    cm_shaper_init(&gB.shaper, c->gain_db, c->limiter, gB.srcRate);
+    cm_shaper_init(&gB.shaper, 0, c->limiter, gB.srcRate);   // limiter only; the gain goes before the chain
+    gB.inGain = (float)pow(10.0, c->gain_db / 20.0);
+    cm_shaper_init(&gB.outM, 0, c->limiter, gB.dstRate);
+    cm_shaper_init(&gB.outL, 0, c->limiter, gB.dstRate);
+    cm_shaper_init(&gB.outR, 0, c->limiter, gB.dstRate);
+    chain_reset(&gB.vst, gB.srcRate);
+    { chain_params d; chain_defaults(&d); chain_design(&gB.vco[0], &d, gB.srcRate); chain_design(&gB.vco[1], &d, gB.srcRate); }
+    bridge_live(c);
+    gB.voiceGain = c->muted ? 0 : 1;
     cm_rs_init(&gB.rs, gB.srcRate, gB.dstRate, target);
     if (!cm_ring_init(&gB.ring, 32768)) return "out of memory";
 
@@ -294,6 +429,7 @@ static const char *bridge_start(const cm_config *c, AudioObjectID src, AudioObje
     char chs[32];
     if (gB.ch1 >= 0) snprintf(chs, sizeof chs, "%d+%d", c->channel, c->mix_channel);
     else snprintf(chs, sizeof chs, "%d", c->channel);
+    chains_apply();
     logf_("bridge started: \"%s\" ch %s @ %.0f Hz (buf %u) -> Mona @ %.0f Hz (buf %u), target %.1f ms",
           gB.srcName, chs,
           gB.srcRate, gB.srcBuf, gB.dstRate, gB.dstBuf, target * 1000.0 / gB.srcRate);
@@ -306,12 +442,6 @@ fail:
 
 // ------------------------------------------------------------------ daemon
 
-// Nanosecond mtime: menu clicks can rewrite the config several times a second.
-static int64_t file_mtime(const char *p) {
-    struct stat st;
-    if (stat(p, &st) != 0) return 0;
-    return (int64_t)st.st_mtimespec.tv_sec * 1000000000LL + st.st_mtimespec.tv_nsec;
-}
 
 static const char *perm_name(int s) {
     switch (s) { case 0: return "not-determined"; case 1: return "restricted"; case 2: return "denied"; case 3: return "authorized"; }
@@ -327,7 +457,8 @@ static void write_status(const char *state, const char *detail, const cm_config 
     double fill_ms = gB.running ? cm_ring_avail(&gB.ring) * 1000.0 / gB.srcRate : 0;
     double target_ms = gB.running ? gB.rs.target * 1000.0 / gB.srcRate : 0;
     double peak_db = peak > 0 ? 20.0 * log10(peak) : -200.0;
-    char js[4096];
+    char rec[2100]; json_escape(mona_rec_file(), rec, sizeof rec);
+    char js[6144];
     snprintf(js, sizeof js,
              "{\n  \"state\": \"%s\",\n  \"detail\": \"%s\",\n  \"pid\": %d,\n  \"updated\": %ld,\n"
              "  \"source_name\": \"%s\",\n  \"source_uid\": \"%s\",\n  \"channel\": %d,\n  \"mix_channel\": %d,\n"
@@ -335,12 +466,12 @@ static void write_status(const char *state, const char *detail, const cm_config 
              "  \"source_rate\": %.0f,\n  \"virtual_rate\": %.0f,\n  \"source_buffer\": %u,\n  \"virtual_buffer\": %u,\n"
              "  \"fill_ms\": %.2f,\n  \"target_ms\": %.2f,\n  \"drift_correction_ppm\": %.0f,\n"
              "  \"underruns\": %u,\n  \"overruns\": %u,\n  \"resyncs\": %u,\n  \"input_peak_dbfs\": %.1f,\n"
-             "  \"mic_permission\": \"%s\"\n}\n",
+             "  \"mic_permission\": \"%s\",\n  \"record_file\": \"%s\",\n  \"record_seconds\": %.0f\n}\n",
              state, det, (int)getpid(), (long)time(NULL), name, uid, c->channel, c->mix_channel,
              c->gain_db, c->limiter ? "true" : "false",
              gB.srcRate, gB.dstRate, gB.srcBuf, gB.dstBuf, fill_ms, target_ms, gB.rs.corr * 1e6,
              atomic_load(&gB.rs.underruns), atomic_load(&gB.overruns), atomic_load(&gB.rs.resets), peak_db,
-             perm_name(perm));
+             perm_name(perm), rec, mona_rec_seconds());
     write_file_atomic(path, js);
 }
 
@@ -360,6 +491,7 @@ typedef struct {
 static Engine gE;
 
 void mona_engine_init(void) {
+    mm_open_writer();
     char logp[1100]; const char *home = getenv("HOME");
     snprintf(logp, sizeof logp, "%s/Library/Logs/Mona.log", home ? home : "/tmp");
     gLog = fopen(logp, "a");
@@ -389,19 +521,33 @@ void mona_engine_init(void) {
           gE.cfg.enabled ? "enabled" : "disabled");
 }
 
+// Every 25 ms: knob moves in the settings window reach the sound at once.
+void mona_engine_fast(void) { chains_poll(false); ph_tick(); }
+
 void mona_engine_tick(void) {
     int64_t mt = file_mtime(gE.cfgPath);
-    bool reload = mt != gE.cfgTime;
-    if (reload) { gE.cfgTime = mt; cfg_load(&gE.cfg); logf_("config reloaded"); gE.retryAfter = 0; }
+    bool reload = mt != gE.cfgTime, restart = false;
+    if (reload) {
+        cm_config old = gE.cfg;
+        gE.cfgTime = mt; cfg_load(&gE.cfg); gE.retryAfter = 0;
+        // Only these need a new bridge; apps, routes, mute, gate and stereo voice apply live.
+        restart = strcmp(old.device, gE.cfg.device) || old.channel != gE.cfg.channel || old.mix_channel != gE.cfg.mix_channel ||
+                  old.gain_db != gE.cfg.gain_db || old.limiter != gE.cfg.limiter || old.buffer_frames != gE.cfg.buffer_frames ||
+                  old.enabled != gE.cfg.enabled;
+        if (gB.running) bridge_live(&gE.cfg);
+        logf_("config reloaded%s", restart ? "" : " (live)");
+    }
 
-    AudioObjectID mono = device_by_uid(kMonoUID), feed = device_by_uid(kFeedUID);
+    AudioObjectID mono = device_by_uid(kMonoUID), feed = device_by_uid(kFeedUID), stereo = device_by_uid(kStereoUID);
     AudioObjectID src = (mono && feed) ? resolve_source(gE.cfg.device) : kAudioObjectUnknown;
-    bool wanted = gE.cfg.enabled && mono &&
-                  get_u32(mono, kAudioDevicePropertyDeviceIsRunningSomewhere, kAudioObjectPropertyScopeGlobal, 0);
+    bool wanted = gE.cfg.enabled && mono && (gE.cfg.record || gE.cfg.monitor[0] || mm_ui_wants(gMM) ||
+                  get_u32(mono, kAudioDevicePropertyDeviceIsRunningSomewhere, kAudioObjectPropertyScopeGlobal, 0) ||
+                   (stereo && get_u32(stereo, kAudioDevicePropertyDeviceIsRunningSomewhere, kAudioObjectPropertyScopeGlobal, 0)));
+    // Recording, monitoring and an open settings window keep the bridge running even when no app has a Mona mic open.
 
     if (gB.running) {
         bool srcAlive = get_u32(gB.src, kAudioDevicePropertyDeviceIsAlive, kAudioObjectPropertyScopeGlobal, 0);
-        bool changed = reload || !srcAlive || src != gB.src || feed != gB.feed ||
+        bool changed = restart || !srcAlive || src != gB.src || feed != gB.feed ||
                        get_f64(gB.src, kAudioDevicePropertyNominalSampleRate, 0) != gB.srcRate ||
                        get_f64(gB.feed, kAudioDevicePropertyNominalSampleRate, 0) != gB.dstRate;
         if (!wanted || changed) bridge_stop();
@@ -433,6 +579,14 @@ void mona_engine_tick(void) {
         } else gE.silentSince = 0;
     } else gE.silentSince = 0;
 
+    // Per-app sound, re-checked once a second (apps start and quit; the list is cheap to read).
+    if (time(NULL) != gE.lastStatus || reload) {
+        mona_apps_update(gE.cfg.apps, gB.dstRate, gB.running && gE.cfg.apps[0]);
+        mona_routes_update(gE.cfg.routes);
+        mona_mon_update(gE.cfg.monitor, gB.dstRate, gB.running && gE.cfg.monitor[0]);
+    }
+    mona_rec_tick(gB.running && gE.cfg.record, gB.dstRate);
+
     if (time(NULL) != gE.lastStatus) {
         gE.perm = cm_mic_status();
         write_status(gE.state, gE.detail, &gE.cfg, gE.peak, gE.perm);
@@ -442,6 +596,9 @@ void mona_engine_tick(void) {
 
 void mona_engine_shutdown(void) {
     bridge_stop();
+    mona_routes_stop();
+    mona_mon_stop();
+    mona_rec_stop();
     write_status("stopped", "", &gE.cfg, 0, cm_mic_status());
     logf_("bridge exiting");
 }
@@ -456,7 +613,7 @@ void mona_engine_shutdown(void) {
 typedef struct {
     cm_config cfg;
     char state[32], srcName[256];
-    double peakDb;
+    double peakDb, recSeconds;
     long updated;
 } UIState;
 static UIState gU;
@@ -464,13 +621,14 @@ static UIState gU;
 void mona_ui_poll(void) {
     cfg_load(&gU.cfg);
     char path[1100]; cfg_path(path, sizeof path, "status.json");
-    gU.state[0] = 0; gU.srcName[0] = 0; gU.peakDb = -200; gU.updated = 0;
+    gU.state[0] = 0; gU.srcName[0] = 0; gU.peakDb = -200; gU.updated = 0; gU.recSeconds = 0;
     FILE *f = fopen(path, "r");
     if (!f) return;
-    char js[4096]; size_t n = fread(js, 1, sizeof js - 1, f); js[n] = 0; fclose(f);
+    char js[8192]; size_t n = fread(js, 1, sizeof js - 1, f); js[n] = 0; fclose(f);
     json_str(js, "state", gU.state, sizeof gU.state);
     json_str(js, "source_name", gU.srcName, sizeof gU.srcName);
     json_num(js, "input_peak_dbfs", &gU.peakDb);
+    json_num(js, "record_seconds", &gU.recSeconds);
     double upd = 0; json_num(js, "updated", &upd); gU.updated = (long)upd;
 }
 
@@ -502,6 +660,8 @@ const char *mona_source_uid(void) {
     if (d) get_str(d, kAudioDevicePropertyDeviceUID, uid, sizeof uid);
     return uid;
 }
+
+unsigned mona_device_for_uid(const char *uid) { return (unsigned)resolve_source(uid); }
 
 int mona_list_inputs(mona_input *out, int cap) {
     AudioObjectID devs[128]; UInt32 n = list_devices(devs, 128);
@@ -541,6 +701,58 @@ void mona_set_mix(int ch)       { update_cfg(^(cm_config *c) { c->mix_channel = 
 void mona_set_gain(double db)   { update_cfg(^(cm_config *c) { c->gain_db = db; }); }
 void mona_set_limiter(bool on)  { update_cfg(^(cm_config *c) { c->limiter = on; }); }
 
+const char *mona_apps(void)     { return gU.cfg.apps; }
+const char *mona_routes(void)   { return gU.cfg.routes; }
+bool mona_stereo_voice(void)    { return gU.cfg.stereo_voice; }
+bool mona_muted(void)           { return gU.cfg.muted; }
+void mona_set_apps(const char *spec)  { update_cfg(^(cm_config *c) { snprintf(c->apps, sizeof c->apps, "%s", spec); }); }
+void mona_set_routes(const char *r)   { update_cfg(^(cm_config *c) { snprintf(c->routes, sizeof c->routes, "%s", r); }); }
+void mona_set_stereo_voice(bool on)   { update_cfg(^(cm_config *c) { c->stereo_voice = on; }); }
+void mona_set_muted(bool on)          { update_cfg(^(cm_config *c) { c->muted = on; }); }
+bool mona_recording(void)             { return gU.cfg.record; }
+// chains.conf for the UI (the bridge picks changes up within 200 ms)
+void mona_chains_load(chain_file *f) {
+    char path[1100]; cfg_path(path, sizeof path, "chains.conf");
+    char *txt = calloc(1, 65536);
+    FILE *fp = fopen(path, "r");
+    if (fp) { fread(txt, 1, 65535, fp); fclose(fp); }
+    chain_parse(f, txt);
+    free(txt);
+}
+int64_t mona_chains_mtime(void) {
+    char path[1100]; cfg_path(path, sizeof path, "chains.conf");
+    return file_mtime(path);
+}
+void mona_chains_save(const chain_file *f) {
+    char path[1100]; cfg_path(path, sizeof path, "chains.conf");
+    char dir[1024]; cfg_dir(dir, sizeof dir); mkdir_p(dir);
+    char *txt = calloc(1, 65536);
+    chain_write(f, txt, 65536);
+    write_file_atomic(path, txt);
+    free(txt);
+}
+double mona_record_seconds(void)      { return gU.recSeconds; }
+const char *mona_monitor(void)        { return gU.cfg.monitor; }
+void mona_set_recording(bool on)      { update_cfg(^(cm_config *c) { c->record = on; }); }
+void mona_set_monitor(const char *uid) { update_cfg(^(cm_config *c) { snprintf(c->monitor, sizeof c->monitor, "%s", uid); }); }
+void mona_record_dir(char *out, int n) { mona_rec_dir(out, (size_t)n); }
+
+int mona_list_outputs(mona_input *out, int cap) {
+    AudioObjectID devs[128]; UInt32 n = list_devices(devs, 128);
+    int k = 0;
+    for (UInt32 i = 0; i < n && k < cap; i++) {
+        UInt32 ch = output_channels(devs[i]);
+        if (ch == 0 || is_ours(devs[i])) continue;
+        char uid[256]; get_str(devs[i], kAudioDevicePropertyDeviceUID, uid, sizeof uid);
+        if (strstr(uid, "CADefaultDeviceAggregate") || !strncmp(uid, "Mona", 4)) continue;
+        get_str(devs[i], kAudioObjectPropertyName, out[k].name, sizeof out[k].name);
+        snprintf(out[k].uid, sizeof out[k].uid, "%s", uid);
+        out[k].channels = (int)ch; out[k].float32 = true;
+        k++;
+    }
+    return k;
+}
+
 // ------------------------------------------------------------------ agent (bridge process)
 //
 // "mona run" is what the LaunchAgent starts: the audio bridge (no AppKit) plus
@@ -569,7 +781,9 @@ static int cmd_run_agent(bool withUI) {
     mona_engine_init();
     pid_t ui = withUI ? spawn_ui() : 0;
     int crashes = 0; time_t crashWindow = time(NULL), respawnAt = 0;
-    while (!gQuit) {
+    for (unsigned it = 0; !gQuit; it++) {
+        mona_engine_fast();
+        if (it % 8) { usleep(25 * 1000); continue; }
         mona_engine_tick();
         if (ui > 0) {
             int st = 0;
@@ -582,19 +796,25 @@ static int cmd_run_agent(bool withUI) {
                 }
             }
         } else if (withUI && respawnAt && time(NULL) >= respawnAt) { respawnAt = 0; ui = spawn_ui(); }
-        usleep(200 * 1000);
+        usleep(25 * 1000);
     }
     if (ui > 0) { kill(ui, SIGTERM); waitpid(ui, NULL, 0); }
     mona_engine_shutdown();
     return 0;
 }
 
-// Opened from Finder/Launchpad: make sure the agent (bridge + menu bar) runs.
+// Opened from Finder/Launchpad: make sure the agent (bridge + menu bar) runs, then ask the
+// menu bar to open the Mona window (again after a moment, in case the agent was just starting).
 static int cmd_launch(void) {
     char cmd[512]; int uid = (int)getuid();
     snprintf(cmd, sizeof cmd, "launchctl print gui/%d/%s >/dev/null 2>&1 || launchctl bootstrap gui/%d '%s' >/dev/null 2>&1; "
              "launchctl kickstart gui/%d/%s >/dev/null 2>&1", uid, kAgentLabel, uid, kAgentPlist, uid, kAgentLabel);
     system(cmd);
+    CFNotificationCenterRef dc = CFNotificationCenterGetDistributedCenter();
+    for (int i = 0; i < 2; i++) {
+        CFNotificationCenterPostNotification(dc, CFSTR("com.github.mona.open"), NULL, NULL, true);
+        if (!i) sleep(2);
+    }
     return 0;
 }
 
@@ -785,8 +1005,16 @@ int main(int argc, char **argv) {
     if (!strcmp(c, "stop"))   return cmd_stop();
     if (!strcmp(c, "run"))    return cmd_run_agent(!(argc > 2 && !strcmp(argv[2], "--headless")));
     if (!strcmp(c, "menubar")) return mona_menubar_main();
+    if (!strcmp(c, "scope"))   return mona_scope_main();
     if (!strcmp(c, "on") || !strcmp(c, "off")) { mona_set_enabled(!strcmp(c, "on")); printf("Mona %s\n", strcmp(c, "on") ? "off" : "on"); return 0; }
     if (!strcmp(c, "meter"))  return cmd_meter(argc > 2 ? atoi(argv[2]) : 10);
+    if (!strcmp(c, "settings")) { extern int mona_settings_main(const char *); return mona_settings_main(argc > 2 ? argv[2] : "voice"); }
+    if (!strcmp(c, "routes")) {                     // diagnostics: the routes the bridge would run now (no audio)
+        chains_poll(true); cm_config cf; cfg_load(&cf);
+        printf("%s\n", mona_routes_effective(cf.routes));
+        return 0;
+    }
+    if (!strcmp(c, "menu-test")) { extern int mona_menu_test(void); return mona_menu_test(); }
     if (!strcmp(c, "menu-dump")) { extern int mona_menu_dump(const char *); return mona_menu_dump(argc > 2 ? argv[2] : NULL); }
     if (!strcmp(c, "version") || !strcmp(c, "--version")) { printf("%s\n", CM_VERSION); return 0; }
     usage();

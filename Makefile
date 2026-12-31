@@ -1,5 +1,5 @@
 # Mona - build everything with Xcode Command Line Tools only.
-VERSION   := 1.0.1
+VERSION   := 1.3.0
 HOMEPAGE  ?=
 ARCHS     ?= -arch arm64 -arch x86_64
 MINOS     := -mmacosx-version-min=11.0
@@ -26,7 +26,7 @@ $(DRIVER)/Contents/MacOS/Mona: driver/MonaDriver.c driver/Info.plist
 	codesign --force --deep --sign - $(DRIVER)
 
 app: $(APP)/Contents/MacOS/mona
-$(APP)/Contents/MacOS/mona: bridge/main.c bridge/dsp.h bridge/config.h bridge/mic_permission.m bridge/menubar.m bridge/mona.h uninstall.sh packaging/Info.plist assets/Mona.icns assets/MonaTemplate.png assets/MonaTemplate@2x.png
+$(APP)/Contents/MacOS/mona: Makefile bridge/main.c bridge/dsp.h bridge/config.h bridge/mic_permission.m bridge/menubar.m bridge/settings.m bridge/chain.h bridge/meters.h bridge/meters.c bridge/plughost.h bridge/plughost.c bridge/scope.m bridge/apps.m bridge/apps.h bridge/extras.c bridge/extras.h bridge/voicefx.h bridge/mona.h uninstall.sh packaging/Info.plist assets/Mona.icns assets/MonaTemplate.png assets/MonaTemplate@2x.png
 	mkdir -p $(APP)/Contents/MacOS $(APP)/Contents/Resources
 	cp assets/Mona.icns assets/MonaTemplate.png assets/MonaTemplate@2x.png uninstall.sh $(APP)/Contents/Resources/
 	cp -R packaging/ru.lproj packaging/en.lproj $(APP)/Contents/Resources/
@@ -34,12 +34,21 @@ $(APP)/Contents/MacOS/mona: bridge/main.c bridge/dsp.h bridge/config.h bridge/mi
 	clang $(CFLAGS) -c -o $(BUILD)/main.o bridge/main.c
 	clang -O2 -Wall $(ARCHS) $(MINOS) -fobjc-arc -c -o $(BUILD)/mic_permission.o bridge/mic_permission.m
 	clang -O2 -Wall -Wextra $(ARCHS) $(MINOS) -fobjc-arc -c -o $(BUILD)/menubar.o bridge/menubar.m
-	clang $(ARCHS) $(MINOS) -o $@ $(BUILD)/main.o $(BUILD)/mic_permission.o $(BUILD)/menubar.o \
-	    -framework CoreAudio -framework CoreFoundation -framework AVFoundation -framework Foundation -framework AppKit
+	clang -O2 -Wall -Wextra $(ARCHS) $(MINOS) -fobjc-arc -c -o $(BUILD)/scope.o bridge/scope.m
+	clang -O2 -Wall -Wextra $(ARCHS) $(MINOS) -fobjc-arc -c -o $(BUILD)/settings.o bridge/settings.m
+	clang -O2 -Wall -Wextra $(ARCHS) $(MINOS) -fobjc-arc -c -o $(BUILD)/apps.o bridge/apps.m
+	clang $(CFLAGS) -c -o $(BUILD)/extras.o bridge/extras.c
+	clang $(CFLAGS) -c -o $(BUILD)/meters.o bridge/meters.c
+	clang $(CFLAGS) -c -o $(BUILD)/plughost.o bridge/plughost.c
+	clang $(ARCHS) $(MINOS) -o $@ $(BUILD)/main.o $(BUILD)/mic_permission.o $(BUILD)/menubar.o $(BUILD)/scope.o $(BUILD)/settings.o $(BUILD)/apps.o $(BUILD)/extras.o $(BUILD)/meters.o $(BUILD)/plughost.o \
+	    -framework CoreAudio -framework CoreFoundation -framework AVFoundation -framework Foundation -framework AppKit -framework Carbon -framework Accelerate -framework AudioToolbox -framework CoreAudioKit -framework QuartzCore
 	codesign --force --deep --sign - $(APP)
 
 test: driver
 	clang $(CFLAGS) -o $(BUILD)/test_dsp tests/test_dsp.c && $(BUILD)/test_dsp
+	clang $(CFLAGS) -o $(BUILD)/test_fx tests/test_fx.c && $(BUILD)/test_fx
+	clang $(CFLAGS) -Wno-four-char-constants -o $(BUILD)/test_plughost tests/test_plughost.c bridge/plughost.c bridge/meters.c \
+	    -framework AudioToolbox -framework CoreFoundation && $(BUILD)/test_plughost
 	clang $(CFLAGS) -o $(BUILD)/test_driver tests/test_driver.c -framework CoreAudio -framework CoreFoundation \
 	    && $(BUILD)/test_driver $(DRIVER)
 

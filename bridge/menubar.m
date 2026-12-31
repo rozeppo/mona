@@ -1,8 +1,10 @@
-// Menu bar UI for Mona: status, input level, source / channel / mix / gain /
-// limiter pickers, on/off switch and quit. Russian or English,
+// Menu bar UI for Mona: status, input level, microphone (device, channel, gain,
+// limiter, noise gate), mute (global ⌃⌥M), per-app sound into Mona Mono / Mona Stereo
+// and per-app output, oscilloscope, on/off switch and quit. Russian or English,
 // following the system language. The audio engine (main.c) is driven by a
 // 200 ms timer on the main thread.
 #import <AppKit/AppKit.h>
+#import <Carbon/Carbon.h>
 #include <signal.h>
 #include "mona.h"
 
@@ -31,13 +33,195 @@ static NSString *LevelText(float db) {
     return [NSString stringWithFormat:@"%@ %@  %.0f dB", L(@"Уровень:", @"Level:"), bar, db];
 }
 
+// A menu row that keeps the menu open when clicked (a normal NSMenuItem always closes it).
+// It draws its NSMenuItem - title, check mark, indentation, key equivalent, highlight - the
+// way a standard row looks, and sends the item's action on mouse up.
+@interface MonaItemView : NSView
+@end
+
+// One app's volume on the Mac's output, inside the menu: icon, name, slider (0-200 %), value, mute.
+// Writes the app's vol / mute keys in chains.conf (the bridge taps the app when it is not at 100 %).
+@interface MonaVolumeRow : NSView
+@property (readonly) NSString *bundle;
+- (instancetype)initWithBundle:(NSString *)b name:(NSString *)n icon:(NSImage *)icon;
+@end
+// Volume track: filled white up to 100 %, blue from 100 % up to the knob (boost), grey beyond the knob.
+@interface MonaVolumeCell : NSSliderCell
+@end
+@implementation MonaVolumeCell
+- (void)drawBarInside:(NSRect)r flipped:(BOOL)flipped {
+    (void)flipped;
+    CGFloat h = 4, y = NSMidY(r) - h / 2;
+    NSRect bar = NSMakeRect(r.origin.x, y, r.size.width, h);
+    double span = self.maxValue - self.minValue;
+    CGFloat xv = r.origin.x + r.size.width * (CGFloat)((self.doubleValue - self.minValue) / span);
+    CGFloat x1 = r.origin.x + r.size.width * (CGFloat)((1.0 - self.minValue) / span);
+    BOOL on = self.enabled;
+    [[NSColor colorWithWhite:1 alpha:0.18] setFill];
+    [[NSBezierPath bezierPathWithRoundedRect:bar xRadius:2 yRadius:2] fill];
+    NSRect white = NSMakeRect(r.origin.x, y, MIN(xv, x1) - r.origin.x, h);
+    if (white.size.width > 0) { [[NSColor colorWithWhite:1 alpha:on ? 0.92 : 0.35] setFill]; [[NSBezierPath bezierPathWithRoundedRect:white xRadius:2 yRadius:2] fill]; }
+    if (xv > x1) {
+        NSRect blue = NSMakeRect(x1, y, xv - x1, h);
+        [(on ? NSColor.systemBlueColor : [NSColor.systemBlueColor colorWithAlphaComponent:0.35]) setFill];
+        [[NSBezierPath bezierPathWithRoundedRect:blue xRadius:2 yRadius:2] fill];
+    }
+    [[NSColor colorWithWhite:1 alpha:0.5] setFill];                         // 100 % mark
+    NSRectFill(NSMakeRect(round(x1) - 0.5, y - 3, 1, h + 6));
+}
+@end
+
+@implementation MonaVolumeRow { NSSlider *_slider; NSTextField *_val; NSButton *_mute; double _lastSave; }
+static void EditApp(NSString *bundle, void (^change)(chain_params *p)) {
+    chain_file f; mona_chains_load(&f);
+    chain_params *p = chain_find(&f, bundle.UTF8String, true);
+    if (p) { change(p); mona_chains_save(&f); }
+}
+- (instancetype)initWithBundle:(NSString *)b name:(NSString *)n icon:(NSImage *)icon {
+    if (!(self = [super initWithFrame:NSMakeRect(0, 0, 320, 30)])) return nil;
+    _bundle = [b copy];
+    self.autoresizingMask = NSViewWidthSizable;
+    chain_file f; mona_chains_load(&f);
+    chain_params *cp = chain_find(&f, b.UTF8String, false), d; if (!cp) { chain_defaults(&d); cp = &d; }
+    NSImageView *iv = [NSImageView imageViewWithImage:icon ?: [NSImage imageWithSystemSymbolName:@"app" accessibilityDescription:nil]];
+    iv.frame = NSMakeRect(20, 7, 16, 16); iv.imageScaling = NSImageScaleProportionallyUpOrDown; [self addSubview:iv];
+    NSTextField *t = [NSTextField labelWithString:n]; t.font = [NSFont menuFontOfSize:13]; t.lineBreakMode = NSLineBreakByTruncatingTail;
+    t.frame = NSMakeRect(42, 6, 108, 17); [self addSubview:t];
+    _slider = [[NSSlider alloc] initWithFrame:NSMakeRect(154, 5, 88, 20)];
+    _slider.cell = [MonaVolumeCell new];
+    _slider.minValue = 0; _slider.maxValue = 2; _slider.doubleValue = cp->vol;
+    _slider.target = self; _slider.action = @selector(moved:);
+    _slider.continuous = YES; _slider.controlSize = NSControlSizeSmall;
+    [self addSubview:_slider];
+    _val = [NSTextField labelWithString:@""]; _val.font = [NSFont monospacedDigitSystemFontOfSize:11 weight:NSFontWeightMedium];
+    _val.alignment = NSTextAlignmentRight; _val.textColor = NSColor.secondaryLabelColor; _val.frame = NSMakeRect(244, 7, 38, 15); [self addSubview:_val];
+    _mute = [NSButton buttonWithImage:[NSImage imageWithSystemSymbolName:@"speaker.wave.2.fill" accessibilityDescription:@"Mute"] target:self action:@selector(toggleMute:)];
+    _mute.bordered = NO; _mute.frame = NSMakeRect(288, 5, 22, 20); [_mute setButtonType:NSButtonTypeToggle];
+    _mute.state = cp->mute > 0.5f ? NSControlStateValueOn : NSControlStateValueOff;
+    [self addSubview:_mute];
+    self.toolTip = [NSString stringWithFormat:L(@"Громкость %@ в колонках или наушниках Мака (100 %% — как играет сама программа). Двойной клик по ползунку — 100 %%", @"%@ volume on the Mac's output (100 %% = as the app plays). Double-click the slider: 100 %%"), n];
+    [self show];
+    return self;
+}
+- (void)show {
+    BOOL m = _mute.state == NSControlStateValueOn;
+    _val.stringValue = m ? L(@"выкл", @"off") : [NSString stringWithFormat:@"%.0f%%", _slider.doubleValue * 100];
+    _mute.image = [NSImage imageWithSystemSymbolName:m ? @"speaker.slash.fill" : _slider.doubleValue < 0.5 ? @"speaker.wave.1.fill" : @"speaker.wave.2.fill" accessibilityDescription:@"Mute"];
+    _mute.contentTintColor = m ? NSColor.systemRedColor : NSColor.secondaryLabelColor;
+    _slider.enabled = !m;
+}
+- (void)moved:(NSSlider *)sl {
+    double v = sl.doubleValue;
+    if (fabs(v - 1) < 0.04) { v = 1; sl.doubleValue = 1; }                  // snaps to 100 %
+    NSEvent *e = NSApp.currentEvent;
+    if (e.type == NSEventTypeLeftMouseDown && e.clickCount == 2) { v = 1; sl.doubleValue = 1; }
+    [self show];
+    double now = CACurrentMediaTime();
+    BOOL up = e.type == NSEventTypeLeftMouseUp;
+    if (up || now - _lastSave > 0.05) { _lastSave = now; float fv = (float)v; EditApp(_bundle, ^(chain_params *p) { p->vol = fv; }); }
+}
+- (void)toggleMute:(NSButton *)b {
+    BOOL m = b.state == NSControlStateValueOn;
+    EditApp(_bundle, ^(chain_params *p) { p->mute = m ? 1 : 0; });
+    [self show];
+}
+@end
+@implementation MonaItemView {
+    NSTrackingArea *_ta;
+    BOOL _hover;
+}
++ (CGFloat)rowHeight { return 24; }   // same as a standard row
+- (NSDictionary *)attrs:(BOOL)hi {
+    NSMenuItem *it = self.enclosingMenuItem;
+    NSColor *c = !it.enabled ? NSColor.disabledControlTextColor : hi ? NSColor.selectedMenuItemTextColor : NSColor.labelColor;
+    return @{ NSFontAttributeName: [NSFont menuFontOfSize:0], NSForegroundColorAttributeName: c };
+}
+- (NSString *)keyText {
+    NSMenuItem *it = self.enclosingMenuItem;
+    if (!it.keyEquivalent.length) return nil;
+    NSEventModifierFlags f = it.keyEquivalentModifierMask;
+    return [NSString stringWithFormat:@"%@%@%@%@%@", f & NSEventModifierFlagControl ? @"⌃" : @"", f & NSEventModifierFlagOption ? @"⌥" : @"",
+            f & NSEventModifierFlagShift ? @"⇧" : @"", f & NSEventModifierFlagCommand ? @"⌘" : @"", it.keyEquivalent.uppercaseString];
+}
+- (CGFloat)wantedWidth {
+    NSMenuItem *it = self.enclosingMenuItem;
+    CGFloat w = 28 + it.indentationLevel * 10 + [it.title sizeWithAttributes:[self attrs:NO]].width + 24;
+    NSString *k = [self keyText];
+    if (k) w += [k sizeWithAttributes:[self attrs:NO]].width + 24;
+    return ceil(w);
+}
+- (void)fit { NSRect f = self.frame; f.size.width = MAX(f.size.width, [self wantedWidth]); f.size.height = [MonaItemView rowHeight]; self.frame = f; }
+- (void)viewDidMoveToWindow { [super viewDidMoveToWindow]; _hover = NO; [self setNeedsDisplay:YES]; }
+- (void)updateTrackingAreas {
+    if (_ta) [self removeTrackingArea:_ta];
+    _ta = [[NSTrackingArea alloc] initWithRect:self.bounds options:NSTrackingMouseEnteredAndExited | NSTrackingActiveAlways | NSTrackingInVisibleRect owner:self userInfo:nil];
+    [self addTrackingArea:_ta];
+    [super updateTrackingAreas];
+}
+- (void)mouseEntered:(NSEvent *)e { (void)e; _hover = YES; [self setNeedsDisplay:YES]; }
+- (void)mouseExited:(NSEvent *)e  { (void)e; _hover = NO;  [self setNeedsDisplay:YES]; }
+- (void)mouseUp:(NSEvent *)e {
+    (void)e;
+    NSMenuItem *it = self.enclosingMenuItem;
+    if (!it.enabled || !it.action) return;
+    [NSApp sendAction:it.action to:it.target from:it];
+    [self setNeedsDisplay:YES];
+}
+- (void)drawRect:(NSRect)r {
+    (void)r;
+    NSMenuItem *it = self.enclosingMenuItem;
+    BOOL hi = it.enabled && (_hover || it.highlighted);
+    NSRect b = self.bounds;
+    if (hi) {
+        [NSColor.selectedContentBackgroundColor setFill];
+        [[NSBezierPath bezierPathWithRoundedRect:NSInsetRect(b, 5, 0) xRadius:5 yRadius:5] fill];
+    }
+    NSDictionary *a = [self attrs:hi];
+    CGFloat x = 28 + it.indentationLevel * 10, th = [@"Ag" sizeWithAttributes:a].height, y = floor((b.size.height - th) / 2);
+    if (it.state == NSControlStateValueOn) [@"✓" drawAtPoint:NSMakePoint(11, y) withAttributes:a];
+    [it.title drawAtPoint:NSMakePoint(x, y) withAttributes:a];
+    NSString *k = [self keyText];
+    if (k) {
+        NSMutableDictionary *ka = [a mutableCopy];
+        if (!hi) ka[NSForegroundColorAttributeName] = NSColor.secondaryLabelColor;
+        [k drawAtPoint:NSMakePoint(b.size.width - 16 - [k sizeWithAttributes:ka].width, y) withAttributes:ka];
+    }
+}
+@end
+
 @interface MonaController : NSObject <NSApplicationDelegate, NSMenuDelegate>
 @property (strong) NSStatusItem *item;
 @property (strong) NSMenu *menu;
 @property (strong) NSMenuItem *stateItem, *levelItem;
 @property (strong) NSTimer *timer;
 @property (strong) dispatch_source_t sigterm;
+@property (strong) NSImage *icon, *mutedIcon;
+@property (strong) NSMenuItem *recItem;
 @end
+
+// Global ⌃⌥M toggles "Mute voice" from any app (Carbon hot keys need no Accessibility permission).
+static OSStatus HotKey(EventHandlerCallRef h, EventRef e, void *ctx) {
+    (void)h; (void)e;
+    MonaController *c = (__bridge MonaController *)ctx;
+    dispatch_async(dispatch_get_main_queue(), ^{ [c performSelector:@selector(toggleMute:) withObject:nil]; });
+    return noErr;
+}
+
+// The menu bar icon with a slash through it.
+static NSImage *Slashed(NSImage *base) {
+    NSImage *img = [NSImage imageWithSize:base.size flipped:NO drawingHandler:^BOOL(NSRect r) {
+        [base drawInRect:r];
+        NSBezierPath *p = [NSBezierPath bezierPath];
+        [p moveToPoint:NSMakePoint(NSMinX(r) + 1.5, NSMinY(r) + 1.5)];
+        [p lineToPoint:NSMakePoint(NSMaxX(r) - 1.5, NSMaxY(r) - 1.5)];
+        [[NSColor blackColor] setStroke];
+        p.lineWidth = 1.6; p.lineCapStyle = NSLineCapStyleRound;
+        [p stroke];
+        return YES;
+    }];
+    img.template = YES;
+    return img;
+}
 
 @implementation MonaController
 
@@ -48,7 +232,13 @@ static NSString *LevelText(float db) {
     self.item = [[NSStatusBar systemStatusBar] statusItemWithLength:NSVariableStatusItemLength];
     NSImage *img = [NSImage imageNamed:@"MonaTemplate"];
     img.template = YES;
+    self.icon = img; self.mutedIcon = Slashed(img);
     self.item.button.image = img;
+
+    EventTypeSpec ev = { kEventClassKeyboard, kEventHotKeyPressed };
+    InstallApplicationEventHandler(HotKey, 1, &ev, (__bridge void *)self, NULL);
+    EventHotKeyRef ref; EventHotKeyID hid = { 'MONA', 1 };
+    RegisterEventHotKey(kVK_ANSI_M, controlKey | optionKey, hid, GetApplicationEventTarget(), 0, &ref);
     self.menu = [NSMenu new];
     self.menu.delegate = self;
     self.menu.autoenablesItems = NO;
@@ -65,6 +255,8 @@ static NSString *LevelText(float db) {
     self.sigterm = dispatch_source_create(DISPATCH_SOURCE_TYPE_SIGNAL, SIGTERM, 0, dispatch_get_main_queue());
     dispatch_source_set_event_handler(self.sigterm, ^{ exit(1); });
     dispatch_resume(self.sigterm);
+    [[NSDistributedNotificationCenter defaultCenter] addObserverForName:@"com.github.mona.open" object:nil queue:[NSOperationQueue mainQueue]
+                                                            usingBlock:^(NSNotification *n) { (void)n; mona_show_settings("voice"); }];   // Mona opened from Launchpad
 
     [self refresh];
 }
@@ -76,6 +268,13 @@ static NSString *LevelText(float db) {
     it.target = self; it.tag = tag;
     it.state = on ? NSControlStateValueOn : NSControlStateValueOff;
     if (!a) it.enabled = NO;
+    // Settings keep the menu open; items that open a window or quit close it as usual.
+    if (a && a != @selector(openSettings:) && a != @selector(quit:)) {
+        MonaItemView *v = [[MonaItemView alloc] initWithFrame:NSMakeRect(0, 0, 100, [MonaItemView rowHeight])];
+        v.autoresizingMask = NSViewWidthSizable;
+        it.view = v;
+        [v fit];
+    }
     return it;
 }
 
@@ -86,60 +285,91 @@ static NSString *LevelText(float db) {
     return it;
 }
 
-- (void)rebuildMenu {
-    NSMenu *m = self.menu;
+// Running apps with sound (scope.m): name, bundle, playing, objs. macOS 14.2+.
+NSArray<NSDictionary *> *AudioApps(void) API_AVAILABLE(macos(14.2));
+
+
+- (NSMenuItem *)header:(NSMenu *)m title:(NSString *)t {
+    NSMenuItem *it = [self add:m title:t action:nil tag:0 checked:NO];
+    it.attributedTitle = [[NSAttributedString alloc] initWithString:t attributes:@{
+        NSFontAttributeName: [NSFont menuFontOfSize:11], NSForegroundColorAttributeName: NSColor.secondaryLabelColor }];
+    return it;
+}
+
+- (void)rebuildMenu { [self buildInto:self.menu]; }
+
+// After a setting changes while the menu is open: build the menu again and copy titles,
+// check marks and new rows onto the open one, so it stays open and shows the new state.
+static void SyncMenu(NSMenu *old, NSMenu *now) {
+    BOOL same = old.numberOfItems == now.numberOfItems;
+    for (NSInteger i = 0; same && i < old.numberOfItems; i++) {
+        NSMenuItem *a = [old itemAtIndex:i], *b = [now itemAtIndex:i];
+        if (a.isSeparatorItem != b.isSeparatorItem || !a.submenu != !b.submenu || !a.view != !b.view) same = NO;
+    }
+    if (!same) {
+        [old removeAllItems];
+        for (NSMenuItem *b in [now.itemArray copy]) { [now removeItem:b]; [old addItem:b]; }
+        return;
+    }
+    for (NSInteger i = 0; i < old.numberOfItems; i++) {
+        NSMenuItem *a = [old itemAtIndex:i], *b = [now itemAtIndex:i];
+        if (a.isSeparatorItem) continue;
+        if (b.attributedTitle) a.attributedTitle = b.attributedTitle; else a.title = b.title;
+        a.state = b.state; a.enabled = b.enabled; a.hidden = b.hidden;
+        a.tag = b.tag; a.representedObject = b.representedObject; a.action = b.action;
+        a.keyEquivalent = b.keyEquivalent; a.keyEquivalentModifierMask = b.keyEquivalentModifierMask;
+        a.indentationLevel = b.indentationLevel;
+        if (a.view) { [(MonaItemView *)a.view fit]; [a.view setNeedsDisplay:YES]; }
+        if (a.submenu) SyncMenu(a.submenu, b.submenu);
+    }
+}
+- (void)refreshMenu {
+    NSMenuItem *st = self.stateItem, *lv = self.levelItem, *rec = self.recItem;
+    NSMenu *fresh = [NSMenu new]; fresh.autoenablesItems = NO;
+    [self buildInto:fresh];
+    self.stateItem = st; self.levelItem = lv; self.recItem = rec;   // keep pointing at the rows on screen
+    SyncMenu(self.menu, fresh);
+    if (!st.menu) [self rebuildMenu];                               // structure changed at the top: start over
+    [self refresh];
+}
+
+- (void)buildInto:(NSMenu *)m {
     [m removeAllItems];
     self.stateItem = [self add:m title:@"Mona" action:nil tag:0 checked:NO];
     self.levelItem = [self add:m title:LevelText(-200) action:nil tag:0 checked:NO];
     [m addItem:[NSMenuItem separatorItem]];
-
-    // Source
-    NSString *curUID = [NSString stringWithUTF8String:mona_source_uid()];
-    mona_input ins[32]; int n = mona_list_inputs(ins, 32);
-    NSMenuItem *src = [self submenu:m title:[NSString stringWithFormat:@"%@: %@", L(@"Источник", @"Input"),
-                                             [NSString stringWithUTF8String:mona_device()].length
-                                                 ? [NSString stringWithUTF8String:mona_device()] : L(@"не выбран", @"none")]];
-    int curChannels = 0;
-    for (int i = 0; i < n; i++) {
-        NSString *uid = [NSString stringWithUTF8String:ins[i].uid];
-        BOOL cur = [uid isEqual:curUID];
-        if (cur) curChannels = ins[i].channels;
-        NSString *t = [NSString stringWithFormat:@"%@  (%d %@)", [NSString stringWithUTF8String:ins[i].name], ins[i].channels,
-                       ins[i].channels == 1 ? L(@"канал", @"channel") : L(@"кан.", @"channels")];
-        NSMenuItem *it = [self add:src.submenu title:t action:ins[i].float32 ? @selector(pickSource:) : nil tag:i checked:cur];
-        it.representedObject = uid;
+    {   // the app window: microphone, apps, effects, plugins
+        NSMenuItem *open = [self add:m title:L(@"Открыть Mona", @"Open Mona") action:@selector(openSettings:) tag:0 checked:NO];
+        open.representedObject = @"voice";
+        open.attributedTitle = [[NSAttributedString alloc] initWithString:open.title attributes:@{NSFontAttributeName: [NSFont menuFontOfSize:0] ? [NSFont boldSystemFontOfSize:[NSFont menuFontOfSize:0].pointSize] : [NSFont boldSystemFontOfSize:13]}];
+        open.keyEquivalent = @"o";
     }
-    if (n == 0) [self add:src.submenu title:L(@"Нет входных устройств", @"No input devices") action:nil tag:0 checked:NO];
+    [m addItem:[NSMenuItem separatorItem]];
 
-    // Channel and mix (only when the source has more than one channel)
-    if (curChannels > 1) {
-        NSMenuItem *chm = [self submenu:m title:[NSString stringWithFormat:@"%@: %d", L(@"Канал", @"Channel"), mona_channel()]];
-        NSMenuItem *mix = [self submenu:m title:[NSString stringWithFormat:@"%@: %@", L(@"Смешать с", @"Mix with"),
-                                                  mona_mix_channel() ? [NSString stringWithFormat:@"%d", mona_mix_channel()] : L(@"нет", @"off")]];
-        [self add:mix.submenu title:L(@"Нет", @"Off") action:@selector(pickMix:) tag:0 checked:mona_mix_channel() == 0];
-        [mix.submenu addItem:[NSMenuItem separatorItem]];
-        for (int c = 1; c <= curChannels && c <= 64; c++) {
-            char cn[128]; mona_input_channel_name(curUID.UTF8String, c, cn, sizeof cn);
-            NSString *t = cn[0] ? [NSString stringWithFormat:@"%d — %@", c, [NSString stringWithUTF8String:cn]] : [NSString stringWithFormat:@"%d", c];
-            [self add:chm.submenu title:t action:@selector(pickChannel:) tag:c checked:mona_channel() == c];
-            if (c != mona_channel())
-                [self add:mix.submenu title:t action:@selector(pickMix:) tag:c checked:mona_mix_channel() == c];
+    // Everything you set once lives in the window (Open Mona). The menu keeps what you reach for often:
+    // mute, on/off, the volume of each app, and stopping a recording.
+    NSMenuItem *mute = [self add:m title:L(@"Заглушить голос", @"Mute voice") action:@selector(toggleMute:) tag:0 checked:mona_muted()];
+    mute.keyEquivalent = @"m"; mute.keyEquivalentModifierMask = NSEventModifierFlagControl | NSEventModifierFlagOption;
+    [self add:m title:L(@"Включена", @"Enabled") action:@selector(toggle:) tag:0 checked:mona_enabled()];
+    self.recItem = mona_recording() ? [self add:m title:L(@"Остановить запись", @"Stop recording") action:@selector(toggleRecord:) tag:0 checked:YES] : nil;
+    [m addItem:[NSMenuItem separatorItem]];
+    // ---- volume of each app on the Mac's output, right in the menu
+    if (@available(macOS 14.2, *)) {
+        NSMutableArray *rows = [NSMutableArray array];
+        for (NSDictionary *e in AudioApps()) if (rows.count < 10) [rows addObject:e];
+        if (rows.count) {
+            [self header:m title:L(@"Громкость программ", @"App volume")];
+            for (NSDictionary *e in rows) {
+                NSString *b = e[@"bundle"];
+                NSURL *u = [[NSWorkspace sharedWorkspace] URLForApplicationWithBundleIdentifier:b];
+                NSImage *icon = u ? [[NSWorkspace sharedWorkspace] iconForFile:u.path] : nil;
+                NSMenuItem *it = [[NSMenuItem alloc] initWithTitle:e[@"name"] action:nil keyEquivalent:@""];
+                it.view = [[MonaVolumeRow alloc] initWithBundle:b name:e[@"name"] icon:icon];
+                [m addItem:it];
+            }
         }
     }
-
-    // Gain and limiter
-    NSMenuItem *gain = [self submenu:m title:[NSString stringWithFormat:@"%@: %+.0f dB", L(@"Усиление", @"Gain"), mona_gain()]];
-    for (int db = -6; db <= 30; db += 6)
-        [self add:gain.submenu title:[NSString stringWithFormat:@"%+d dB", db] action:@selector(pickGain:) tag:db
-          checked:lround(mona_gain()) == db];
-    [self add:m title:L(@"Лимитер (защита от перегруза)", @"Limiter (prevents clipping)") action:@selector(toggleLimiter:)
-          tag:0 checked:mona_limiter()];
-
     [m addItem:[NSMenuItem separatorItem]];
-    [self add:m title:L(@"Включена", @"Enabled") action:@selector(toggle:) tag:0 checked:mona_enabled()];
-    [m addItem:[NSMenuItem separatorItem]];
-    NSString *home = [[NSBundle mainBundle] objectForInfoDictionaryKey:@"MonaHomepage"];
-    if (home.length) [self add:m title:L(@"Сайт и помощь", @"Website & help") action:@selector(openHome:) tag:0 checked:NO];
     NSMenuItem *q = [self add:m title:L(@"Выйти", @"Quit") action:@selector(quit:) tag:0 checked:NO];
     q.keyEquivalent = @"q";
     [self refresh];
@@ -151,25 +381,44 @@ static NSString *LevelText(float db) {
     self.levelItem.title = LevelText(mona_level_db());
     self.levelItem.hidden = ![[NSString stringWithUTF8String:mona_state()] hasPrefix:@"running"];
     self.item.button.appearsDisabled = !mona_enabled();
-    self.item.button.toolTip = self.stateItem.title;
+    if (self.recItem) {
+        double sec = mona_record_seconds();
+        self.recItem.title = mona_recording()
+            ? (sec > 0 ? [NSString stringWithFormat:@"%@  %02d:%02d", L(@"Идёт запись — остановить", @"Recording — stop"), (int)sec / 60, (int)sec % 60]
+                       : L(@"Идёт запись — остановить (ждёт источник)", @"Recording — stop (waiting for the input)"))
+            : L(@"Записать Mona Stereo в файл", @"Record Mona Stereo to a file");
+    }
+    if (self.icon) self.item.button.image = mona_muted() ? self.mutedIcon : self.icon;
+    self.item.button.toolTip = mona_muted() ? [self.stateItem.title stringByAppendingString:L(@" · голос заглушён (⌃⌥M)", @" · voice muted (⌃⌥M)")]
+                                            : self.stateItem.title;
 }
 
 - (void)menuNeedsUpdate:(NSMenu *)menu { if (menu == self.menu) [self rebuildMenu]; }
 
 // ------------------------------------------------------------------ actions
 
-- (void)pickSource:(NSMenuItem *)it  { mona_set_source([it.representedObject UTF8String]); [self rebuildMenu]; }
-- (void)pickChannel:(NSMenuItem *)it { mona_set_channel((int)it.tag); [self rebuildMenu]; }
-- (void)pickMix:(NSMenuItem *)it     { mona_set_mix((int)it.tag); [self rebuildMenu]; }
-- (void)pickGain:(NSMenuItem *)it    { mona_set_gain((double)it.tag); [self rebuildMenu]; }
-- (void)toggleLimiter:(id)s          { (void)s; mona_set_limiter(!mona_limiter()); [self rebuildMenu]; }
-- (void)toggle:(id)s                 { (void)s; mona_set_enabled(!mona_enabled()); [self rebuildMenu]; }
-- (void)openHome:(id)s {
-    (void)s;
-    NSString *home = [[NSBundle mainBundle] objectForInfoDictionaryKey:@"MonaHomepage"];
-    if (home.length) [[NSWorkspace sharedWorkspace] openURL:[NSURL URLWithString:home]];
-}
 
+- (void)toggleRecord:(id)s          { (void)s; mona_set_recording(!mona_recording()); [self refreshMenu]; }
+- (void)openSettings:(NSMenuItem *)it { mona_show_settings([it.representedObject UTF8String]); }
+- (void)toggleMute:(id)s            { (void)s; mona_set_muted(!mona_muted()); [self refreshMenu]; }
+- (void)toggle:(id)s                 { (void)s; mona_set_enabled(!mona_enabled()); [self refreshMenu]; }
+
+
+// Dock icon (shown while the oscilloscope is open): a click brings the window back, and
+// "Quit" from the Dock only closes the window - the microphone keeps working. Logout,
+// restart and shutdown are let through.
+- (BOOL)applicationShouldHandleReopen:(NSApplication *)app hasVisibleWindows:(BOOL)v {
+    (void)app; (void)v;
+    if (mona_scope_visible() && !mona_settings_visible()) mona_show_scope(); else mona_show_settings("voice");
+    return NO;
+}
+- (NSApplicationTerminateReply)applicationShouldTerminate:(NSApplication *)app {
+    (void)app;
+    NSAppleEventDescriptor *ev = [[NSAppleEventManager sharedAppleEventManager] currentAppleEvent];
+    if ([ev attributeDescriptorForKeyword:kAEQuitReason] || [ev paramDescriptorForKeyword:kAEQuitReason]) return NSTerminateNow;
+    if (mona_scope_visible() || mona_settings_visible()) { mona_close_scope(); mona_close_settings(); return NSTerminateCancel; }
+    return NSTerminateNow;
+}
 
 - (void)quit:(id)sender {
     (void)sender;
@@ -211,6 +460,26 @@ static void DumpMenu(NSMenu *m, int depth) {
     }
 }
 
+// Debug: pop the menu up at a screen point (tests of the menu itself; run with a scratch HOME).
+int mona_menu_test(void) {
+    @autoreleasepool {
+        DetectLanguage();
+        NSApplication *app = [NSApplication sharedApplication];
+        app.activationPolicy = NSApplicationActivationPolicyAccessory;
+        MonaController *c = [MonaController new];
+        mona_ui_poll();
+        c.menu = [NSMenu new]; c.menu.autoenablesItems = NO; c.menu.delegate = c;
+        [c rebuildMenu];
+        dispatch_async(dispatch_get_main_queue(), ^{
+            [NSApp activateIgnoringOtherApps:YES];
+            [c.menu popUpMenuPositioningItem:nil atLocation:NSMakePoint(300, 1100) inView:nil];
+            exit(0);
+        });
+        [app run];
+    }
+    return 0;
+}
+
 int mona_menu_dump(const char *lang) {
     @autoreleasepool {
         DetectLanguage();
@@ -222,6 +491,52 @@ int mona_menu_dump(const char *lang) {
         c.menu.autoenablesItems = NO;
         [c rebuildMenu];
         DumpMenu(c.menu, 0);
+        const char *vs = getenv("MONA_MENU_SNAPSHOT");       // README / tests: the real menu items, rendered offscreen (never pops the menu)
+        if (vs) {
+            CGFloat W = 320, pad = 6;
+            NSMutableArray<NSView *> *views = [NSMutableArray array];
+            for (NSMenuItem *it in [c.menu.itemArray copy]) {
+                if (it.hidden) continue;
+                NSView *v;
+                if (it.isSeparatorItem) {
+                    v = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, W, 11)];
+                    NSBox *line = [[NSBox alloc] initWithFrame:NSMakeRect(14, 5, W - 28, 1)]; line.boxType = NSBoxSeparator; [v addSubview:line];
+                } else if (it.view && ![it.view isKindOfClass:[MonaItemView class]]) {
+                    v = it.view; it.view = nil; [v setFrameSize:NSMakeSize(W, v.frame.size.height)];
+                } else {
+                    v = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, W, 22)];
+                    NSTextField *t = [NSTextField labelWithString:@""];
+                    if (it.attributedTitle) t.attributedStringValue = it.attributedTitle;
+                    else { t.stringValue = it.title; t.font = [NSFont menuFontOfSize:0]; t.textColor = it.enabled ? NSColor.labelColor : NSColor.secondaryLabelColor; }
+                    t.frame = NSMakeRect(22, 2, W - 90, 18); t.lineBreakMode = NSLineBreakByTruncatingTail; [v addSubview:t];
+                    if (it.state == NSControlStateValueOn) { NSTextField *ck = [NSTextField labelWithString:@"✓"]; ck.font = [NSFont menuFontOfSize:0]; ck.frame = NSMakeRect(7, 2, 14, 18); [v addSubview:ck]; }
+                    if (it.keyEquivalent.length) {
+                        NSMutableString *k = [NSMutableString string];
+                        NSEventModifierFlags m = it.keyEquivalentModifierMask;
+                        if (m & NSEventModifierFlagControl) [k appendString:@"⌃"];
+                        if (m & NSEventModifierFlagOption) [k appendString:@"⌥"];
+                        if (m & NSEventModifierFlagShift) [k appendString:@"⇧"];
+                        if (m & NSEventModifierFlagCommand) [k appendString:@"⌘"];
+                        [k appendString:it.keyEquivalent.uppercaseString];
+                        NSTextField *ke = [NSTextField labelWithString:k]; ke.font = [NSFont menuFontOfSize:0]; ke.textColor = NSColor.secondaryLabelColor;
+                        ke.alignment = NSTextAlignmentRight; ke.frame = NSMakeRect(W - 74, 2, 60, 18); [v addSubview:ke];
+                    }
+                }
+                [views addObject:v];
+            }
+            CGFloat H = pad * 2; for (NSView *v in views) H += v.frame.size.height;
+            NSView *box = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, W, H)];
+            box.appearance = [NSAppearance appearanceNamed:NSAppearanceNameDarkAqua];
+            box.wantsLayer = YES; box.layer.backgroundColor = [NSColor colorWithSRGBRed:0.17 green:0.17 blue:0.18 alpha:1].CGColor;
+            box.layer.cornerRadius = 10; box.layer.borderWidth = 1; box.layer.borderColor = [NSColor colorWithWhite:1 alpha:0.12].CGColor;
+            CGFloat y = H - pad;
+            for (NSView *v in views) { y -= v.frame.size.height; v.autoresizingMask = 0; [v setFrameOrigin:NSMakePoint(0, y)]; [box addSubview:v]; }
+            NSBitmapImageRep *rep = [[NSBitmapImageRep alloc] initWithBitmapDataPlanes:NULL pixelsWide:(NSInteger)(W * 2) pixelsHigh:(NSInteger)(H * 2)
+                bitsPerSample:8 samplesPerPixel:4 hasAlpha:YES isPlanar:NO colorSpaceName:NSDeviceRGBColorSpace bytesPerRow:0 bitsPerPixel:0];
+            rep.size = box.bounds.size;                                  // Retina
+            [box cacheDisplayInRect:box.bounds toBitmapImageRep:rep];
+            [[rep representationUsingType:NSBitmapImageFileTypePNG properties:@{}] writeToFile:[NSString stringWithUTF8String:vs] atomically:YES];
+        }
     }
     return 0;
 }

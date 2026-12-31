@@ -15,6 +15,7 @@
 	<key>MonaHomepage</key><string>@HOMEPAGE@</string>
 	<key>CFBundleDevelopmentRegion</key><string>en</string>
 	<key>CFBundleLocalizations</key><array><string>en</string><string>ru</string></array>
+	<key>NSAudioCaptureUsageDescription</key><string>Mona mixes the apps you pick into its microphones, routes them to other outputs and shows them on its oscilloscope.</string>
 	<key>NSMicrophoneUsageDescription</key><string>Mona reads the selected input channel of your audio interface and passes it to the Mona Mono virtual microphone.</string>
 </dict>
 </plist>
