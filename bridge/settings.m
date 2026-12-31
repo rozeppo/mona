@@ -1254,6 +1254,11 @@ static int FreeBand(const chain_params *p) { for (int b = 0; b < CHAIN_BANDS; b+
             lastLbl = x;
         }
     }
+    if (!self.piano && _f1 > EQ_F1 * 0.99) {                              // the top of the range is 30 kHz, not the last 1-2-5 step
+        CGFloat x = round([self xOf:EQ_F1]);
+        CGFloat lw = [@"30k" sizeWithAttributes:@{NSFontAttributeName: gf}].width;   // both labels are about as wide
+        if (x - lastLbl > lw + 3) Text(@"30k", NSMakePoint(x, pl.origin.y - 15), gf, kFaint, 1, 0);
+    }
     // gold EQ scale, then the grey analyser scale, both on the right
     float stp = R <= 3 ? 1 : R <= 6 ? 2 : R <= 12 ? 3 : 6;
     for (float db = -R + stp; db < R - 0.01f; db += stp) {
