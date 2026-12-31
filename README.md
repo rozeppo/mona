@@ -54,10 +54,8 @@ for example the XLR jack your mic is plugged into. It needs no BlackHole, no Loo
 When you log in, Mona starts on its own.
 
 <p align="center"><img src="assets/screenshots/voice.png" width="860" alt="The Mona window: microphone page"></p>
-<p align="center">
-  <img src="assets/screenshots/app.png" width="426" alt="An app page">
-  <img src="assets/screenshots/setup.png" width="426" alt="Input & output">
-</p>
+<p align="center"><img src="assets/screenshots/app.png" width="860" alt="An app page"></p>
+<p align="center"><img src="assets/screenshots/setup.png" width="860" alt="Input & output"></p>
 
 ## The menu
 

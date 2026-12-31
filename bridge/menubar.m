@@ -506,8 +506,12 @@ int mona_menu_dump(const char *lang) {
                 } else {
                     v = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, W, 22)];
                     NSTextField *t = [NSTextField labelWithString:@""];
-                    if (it.attributedTitle) t.attributedStringValue = it.attributedTitle;
-                    else { t.stringValue = it.title; t.font = [NSFont menuFontOfSize:0]; t.textColor = it.enabled ? NSColor.labelColor : NSColor.secondaryLabelColor; }
+                    NSMutableAttributedString *as = it.attributedTitle ? [it.attributedTitle mutableCopy]
+                        : [[NSMutableAttributedString alloc] initWithString:it.title attributes:@{NSFontAttributeName: [NSFont menuFontOfSize:0]}];
+                    if (!it.enabled || !it.action)                    // inactive rows are grey, as macOS draws them
+                        [as addAttribute:NSForegroundColorAttributeName value:NSColor.tertiaryLabelColor range:NSMakeRange(0, as.length)];
+                    else if (!it.attributedTitle) [as addAttribute:NSForegroundColorAttributeName value:NSColor.labelColor range:NSMakeRange(0, as.length)];
+                    t.attributedStringValue = as;
                     t.frame = NSMakeRect(22, 2, W - 90, 18); t.lineBreakMode = NSLineBreakByTruncatingTail; [v addSubview:t];
                     if (it.state == NSControlStateValueOn) { NSTextField *ck = [NSTextField labelWithString:@"✓"]; ck.font = [NSFont menuFontOfSize:0]; ck.frame = NSMakeRect(7, 2, 14, 18); [v addSubview:ck]; }
                     if (it.keyEquivalent.length) {

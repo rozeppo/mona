@@ -56,10 +56,8 @@ Focusrite, Audient, Topping, MOTU, SSL, Arturia и другими. Хуже вс
 После входа в систему Mona запускается сама.
 
 <p align="center"><img src="assets/screenshots/voice.png" width="860" alt="Окно Mona: страница микрофона"></p>
-<p align="center">
-  <img src="assets/screenshots/app.png" width="426" alt="Страница программы">
-  <img src="assets/screenshots/setup.png" width="426" alt="Вход и выход">
-</p>
+<p align="center"><img src="assets/screenshots/app.png" width="860" alt="Страница программы"></p>
+<p align="center"><img src="assets/screenshots/setup.png" width="860" alt="Вход и выход"></p>
 
 ## Меню
 
