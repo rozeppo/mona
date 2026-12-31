@@ -1147,6 +1147,8 @@ static double BandMagCS(const chain_bandf *f, double c1, double s1, double c2, d
 - (int)createAt:(NSPoint)pt dynamic:(BOOL)dyn;                   // a new band where a double-click at pt would make it
 - (int)shapeAt:(NSPoint)pt;
 - (void)soloEdges:(int)b p:(chain_params *)p lo:(double *)lo hi:(double *)hi;
+- (int)hitRangeBar:(NSPoint)pt;
+- (int)dragMode;
 - (BOOL)inBox:(NSPoint)pt;                                       // over the parameter display, its tent or its dot
 - (void)deleteBands:(NSIndexSet *)s;
 - (BOOL)enter:(NSString *)t field:(int)f band:(int)b;            // text entry: 0 frequency, 1 gain, 2 Q
@@ -1183,6 +1185,7 @@ static double BandMagCS(const chain_bandf *f, double c1, double s1, double c2, d
 - (BOOL)acceptsFirstResponder { return YES; }
 - (NSTextField *)entry { return _entry; }
 - (NSRect)boxButton:(int)k { return k >= 0 && k < 5 ? _btn[k] : NSZeroRect; }
+- (int)dragMode { return _mode; }
 - (NSRect)stripButton:(int)k { return _strip >= 0 && k >= 0 && k < EQ_TYPES ? _stripBtn[k] : NSZeroRect; }
 - (int)stripBand { return _strip; }
 - (chain_params *)P { return self.params ? self.params() : NULL; }
@@ -1432,6 +1435,30 @@ static int FreeBand(const chain_params *p) { for (int b = 0; b < CHAIN_BANDS; b+
     };
     CGFloat dim = grab ? 0.35 : 1;
     CGContextBeginTransparencyLayerWithRect(g, NSRectToCGRect(pl), NULL);   // curves and fills melt away at the display's ends, no wall
+    for (int b = 0; b < CHAIN_BANDS && !off; b++) {                      // Pro-Q 3: a dynamic band's reach, the band's shape at gain + range, filled in its colour
+        if (BandOn(p, b) < 0.5f || !BandAct(p, b) || !BandDyn(p, b)) continue;
+        int ty = BandShape(p, b); BOOL nat = p->eq_natural > 0.5f; chain_bandf rf;
+        chain_band_design(&rf, 48000, ty, nat ? p->eq_hz[b] : fmin(p->eq_hz[b], 0.45 * 48000), p->eq_q[b],
+                          fmaxf(fminf((p->eq_db[b] + p->eq_range[b]) * p->eq_scale / 100, 30), -30), p->eq_slope[b], p->eq_gq[b] > 0.5f, nat);
+        static double rv[EQ_PTS + 1];
+        for (int i = 0; i <= EQ_PTS; i++) rv[i] = 20 * log10(chain_bandf_mag(&rf, 2 * M_PI * fmin([self hzOf:pl.origin.x + pl.size.width * i / EQ_PTS], 23900) / 48000) + 1e-12);
+        NSBezierPath *rp = path(rv), *ar = [path(band[b]) copy];
+        for (int i = EQ_PTS; i >= 0; i--) [ar lineToPoint:NSMakePoint(pl.origin.x + pl.size.width * i / EQ_PTS, [self yOf:fmax(fmin(rv[i], lim), -lim - 0.3)])];
+        [ar closePath];
+        BOOL dOff = p->eq_dynoff[b] > 0.5f, pk = [_picked containsIndex:(NSUInteger)b];
+        [[BandColor(b) colorWithAlphaComponent:(dOff ? 0.12 : pk ? 0.5 : 0.36) * dim] setFill]; [ar fill];
+        [[BandColor(b) colorWithAlphaComponent:(dOff ? 0.3 : 0.8) * dim] setStroke]; rp.lineWidth = 1; [rp stroke];
+    }
+    if (!off) {                                                          // Pro-Q 3: the whole change is lightly filled in gold, under everything
+        NSBezierPath *tf = path(live); [tf lineToPoint:NSMakePoint(NSMaxX(pl), y0)]; [tf lineToPoint:NSMakePoint(pl.origin.x, y0)]; [tf closePath];
+        [[kGold colorWithAlphaComponent:0.16 * dim] setFill]; [tf fill];
+    }
+    for (int b = 0; b < EQ_NODES; b++) {                                 // and every band shows its own curve, a fine line in its colour
+        if (BandOn(p, b) < 0.5f || !BandAct(p, b) || off) continue;
+        if ([_picked containsIndex:(NSUInteger)b] || b == _hover || b == _drag) continue;   // those get the full treatment below
+        NSBezierPath *f = path(band[b]); f.lineWidth = 1.2;
+        [[BandColor(b) colorWithAlphaComponent:0.7 * dim] setStroke]; [f stroke];
+    }
     for (int b = 0; b < EQ_NODES; b++) {                                 // the selected (and hovered) bands' share
         if (BandOn(p, b) < 0.5f && b != self.sel) continue;
         if (![_picked containsIndex:(NSUInteger)b] && b != _hover && b != _drag) continue;
@@ -1444,8 +1471,6 @@ static int FreeBand(const chain_params *p) { for (int b = 0; b < CHAIN_BANDS; b+
         if (bo) { CGFloat dash[] = {3, 3}; [f setLineDash:dash count:2 phase:0]; }
         [f stroke];
     }
-    BOOL anyDyn = NO;
-    for (int i = 0; i <= EQ_PTS; i++) if (fabs(live[i] - tot[i]) > 0.05) { anyDyn = YES; break; }
     // what a double-click here would add: the shape chosen by where the mouse is
     int fb = FreeBand(p);
     if (_inside && _hover < 0 && _drag < 0 && _mode == 0 && fb >= 0 && !off && !grab && NSPointInRect(_mouse, pl) && ![self inBox:_mouse]) {
@@ -1466,7 +1491,7 @@ static int FreeBand(const chain_params *p) { for (int b = 0; b < CHAIN_BANDS; b+
         CGContextSaveGState(g); CGContextSetShadowWithColor(g, CGSizeZero, 4, RGB(kPlaceCol[k], 0.45).CGColor);
         [RGB(kPlaceCol[k], grab ? 0.4 : 0.95) setStroke]; [pc stroke]; CGContextRestoreGState(g);
     }
-    NSBezierPath *c = path(tot);
+    NSBezierPath *c = path(live);                                       // Pro-Q 3: the yellow curve itself moves with the dynamic bands (live = static when none)
     CGContextSaveGState(g);
     if (!off && !grab) CGContextSetShadowWithColor(g, CGSizeZero, 6, RGB(0xefd9a3, 0.55).CGColor);
     BOOL soloing = _mode == 6 && _soloBand >= 0;                        // Pro-Q 3: while a band is heard alone the curve takes its colour
@@ -1481,7 +1506,6 @@ static int FreeBand(const chain_params *p) { for (int b = 0; b < CHAIN_BANDS; b+
             FillOver(NSMakeRect(floor(x) + 0.0, pl.origin.y, 1, pl.size.height));
         }
     }
-    if (anyDyn && !off) { NSBezierPath *lc = path(live); lc.lineWidth = 1.4; [RGB(0xffffff, 0.85 * dim) setStroke]; [lc stroke]; }
     {                                                                    // a band past the edge (5 Hz / 30 kHz) fades out instead of ending in a hard wall
         CGFloat fw = 16; NSGradient *fg = [[NSGradient alloc] initWithStartingColor:RGB(0, 1) endingColor:RGB(0, 0)];
         CGContextSaveGState(g); CGContextSetBlendMode(g, kCGBlendModeDestinationOut);
@@ -1495,15 +1519,19 @@ static int FreeBand(const chain_params *p) { for (int b = 0; b < CHAIN_BANDS; b+
         if (!used && !sel && !hov) continue;                             // free bands stay out of sight, as in Pro-Q; bypassed ones are hollow
         NSPoint q = [self node:i p:p];
         NSColor *bc = [BandColor(i) colorWithAlphaComponent:dim];
+        CGFloat qs = q.y;                                                // the static place: the reach and its handle hang from it
+        if (on && BandDyn(p, i) && self.dyn && p->eq_dynoff[i] < 0.5f && i != _drag)   // and the dot rides the live gain, as in Pro-Q 3
+            q.y = [self yOf:fmax(fmin([self liveDb:i p:p] * p->eq_scale / 100, lim), -lim)];
         if (on && BandDyn(p, i)) {                                       // dynamic reach, and where the band is right now
-            BOOL dOff = p->eq_dynoff[i] > 0.5f;
+            BOOL dOff = p->eq_dynoff[i] > 0.5f;                          // the reach itself is the filled shape above; here only its handle (Pro-Q 3: ▲▼ at the tip)
             CGFloat ry = [self yOf:fmax(fmin((p->eq_db[i] + p->eq_range[i]) * p->eq_scale / 100, lim), -lim)];
-            [[bc colorWithAlphaComponent:dOff ? 0.15 : 0.35] setFill];
-            FillOver(NSMakeRect(q.x - 1.5, fmin(q.y, ry), 3, fabs(ry - q.y)));
-            [[bc colorWithAlphaComponent:dOff ? 0.3 : 0.8] setFill]; FillOver(NSMakeRect(q.x - 6, ry - 1.5, 12, 3));
-            if (self.dyn && !dOff) {
-                CGFloat ly = [self yOf:fmax(fmin([self liveDb:i p:p] * p->eq_scale / 100, lim), -lim)];
-                [[bc colorWithAlphaComponent:0.9] setFill]; [[NSBezierPath bezierPathWithOvalInRect:NSMakeRect(q.x - 3.5, ly - 3.5, 7, 7)] fill];
+            CGFloat d = ry < qs ? -1 : 1, hy = ry + d * 4;                 // just past the tip, outside the shape
+            BOOL hot = _rangeBand == i || [self hitRangeBar:_mouse] == i;
+            [[bc colorWithAlphaComponent:dOff ? 0.35 : hot ? 1 : 0.8] setFill];
+            for (int k = 0; k < 2; k++) {                                // two small triangles, pointing apart
+                CGFloat s2 = k ? 1 : -1, yb = hy + s2;                       // ▲ above, ▼ below, 2 pt apart
+                NSBezierPath *tr = [NSBezierPath bezierPath];
+                [tr moveToPoint:NSMakePoint(q.x - 3.2, yb)]; [tr lineToPoint:NSMakePoint(q.x + 3.2, yb)]; [tr lineToPoint:NSMakePoint(q.x, yb + s2 * 3.6)]; [tr closePath]; [tr fill];
             }
         }
         CGFloat rr = i == self.sel ? 8 : sel ? 7.5 : hov ? 7.5 : 6.5;
@@ -1750,8 +1778,10 @@ static void ScaleText(NSString *t, NSPoint p, NSFont *f, NSColor *c) {   // righ
     chain_params *p = [self P]; if (!p) return -1;
     for (int i = 0; i < CHAIN_BANDS; i++) {
         if (BandOn(p, i) < 0.5f || !BandDyn(p, i)) continue;
-        NSPoint q = [self node:i p:p]; CGFloat ry = [self yOf:(p->eq_db[i] + p->eq_range[i]) * p->eq_scale / 100];
-        if (fabs(pt.x - q.x) < 8 && fabs(pt.y - ry) < 5) return i;
+        NSPoint q = [self node:i p:p]; double lim = [self curRange] * 1.15;
+        CGFloat ry = [self yOf:fmax(fmin((p->eq_db[i] + p->eq_range[i]) * p->eq_scale / 100, lim), -lim)], d = ry < q.y ? -1 : 1;
+        CGFloat t = (pt.y - ry) * d;                                     // how far past the tip, away from the dot
+        if (fabs(pt.x - q.x) < 8 && t >= -4 && t <= 11) return i;        // the tip and its ▲▼ just past it
     }
     return -1;
 }
@@ -3898,6 +3928,20 @@ typedef struct { char target[256]; chain_entry e; } UndoStep;
             for (int b = 0; b < CHAIN_BANDS; b++) if (b != vb) [self set:BandKey(b, @"on") value:onW[b]];
             [self flush];
         }
+        {                                                                // dynamic band (Pro-Q 3): the reach is a filled shape, its ▲▼ handle past the tip sets the range
+            [self set:BandKey(vb, @"type") value:EQ_BELL]; [self set:BandKey(vb, @"hz") value:1000]; [self set:BandKey(vb, @"db") value:0];
+            [self set:BandKey(vb, @"range") value:-6]; [self flush]; [q display];
+            NSPoint t0 = [q node:vb p:[self P]]; CGFloat ry = [q yOf:-6 * [self P]->eq_scale / 100];
+            NSPoint hp = NSMakePoint(t0.x, ry - 5);                      // on the handle, just below the tip
+            BOOL hit = [q hitRangeBar:hp] == vb;
+            [q mouseDown:ev(NSEventTypeLeftMouseDown, hp, 0, 1)];
+            int mode = [q dragMode];
+            for (int k = 1; k <= 10; k++) { [q mouseDragged:ev(NSEventTypeLeftMouseDragged, NSMakePoint(hp.x, hp.y - 2 * k), 0, 1)]; [self flush]; }
+            [q mouseUp:ev(NSEventTypeLeftMouseUp, NSMakePoint(hp.x, hp.y - 20), 0, 1)]; [self flush];
+            float rg = [self P]->eq_range[vb], want = (float)([q dbOf:ry - 20] * 100 / [self P]->eq_scale);
+            ECHECK(hit && rg < -6.5f && fabsf(rg - want) < 1.0f, "dynamic handle: grabbed past the tip, dragged down 20 pt the range goes -6 → %.1f dB (mouse says %.1f)", rg, want); (void)mode;
+            [self set:BandKey(vb, @"range") value:0]; [self flush];
+        }
         {                                                                // the shape button opens a row of shape pictures; one click there sets the shape
             [self set:BandKey(vb, @"type") value:EQ_BELL]; [self set:BandKey(vb, @"hz") value:1000]; [self flush];
             [q pick:vb]; NSPoint t0 = [q node:vb p:[self P]];
@@ -5714,6 +5758,11 @@ static NSString *AppSub(NSString *b, BOOL playing, NSDictionary *spec) {
     self.outLabel.stringValue = outDb > -90 ? [NSString stringWithFormat:@"OUTPUT  %.1f dB", outDb] : @"OUTPUT  —";
     self.compGR.value = cgr; self.dsGR.value = dgr;
     self.gateOpen.on = [self P]->gate_on > 0.5f && gate > 0.5f && inDb > -90;
+    {   // the gate's threshold knob shows the input level live (what the gate hears, after gain): blue below the threshold, warm past it = open
+        MKKnob *gt = self.gateKnobs.firstObject;
+        float gl = gDemoSignal ? [self P]->gate_thr + 6 : inDb;           // tests: the voice just over the threshold
+        gt.live = voice && [self P]->gate_on > 0.5f && gl > -119 ? fmaxf(gl, KeyInfo(@"gate.thr")->min) : NAN;
+    }
     {   // compressor display: voice has the detector level; an app only its output, so its input is worked back
         chain_params *cp = [self P];
         float mk = cp->comp_on > 0.5f ? cp->comp_makeup : 0, cIn, cOut; BOOL cLive;
