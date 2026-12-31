@@ -36,7 +36,7 @@ static void str(AudioObjectID o, AudioObjectPropertySelector s, char *out) {
 }
 
 int main(int argc, char **argv) {
-    char path[1024]; snprintf(path, sizeof path, "%s/Contents/MacOS/Mona", argc > 1 ? argv[1] : "build/Mona.driver");
+    char path[1024]; snprintf(path, sizeof path, "%s/Contents/MacOS/Mona", argc > 1 ? argv[1] : "build.noindex/Mona.driver");
     void *lib = dlopen(path, RTLD_NOW | RTLD_LOCAL);
     CHECK(lib != NULL, "dlopen %s", path);
     if (!lib) return 1;

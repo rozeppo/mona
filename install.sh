@@ -12,15 +12,15 @@ if [[ $EUID -ne 0 ]]; then
 fi
 export MONA_USER="${MONA_USER:-${SUDO_USER:-}}"
 [[ -n "$MONA_USER" && "$MONA_USER" != root ]] || { echo "Run ./install.sh from your own account (it asks for sudo)."; exit 1; }
-[[ -d build/Mona.driver && -d build/Mona.app ]] || { echo "Build first: make"; exit 1; }
-codesign --verify --deep build/Mona.driver build/Mona.app
+[[ -d build.noindex/Mona.driver && -d build.noindex/Mona.app ]] || { echo "Build first: make"; exit 1; }
+codesign --verify --deep build.noindex/Mona.driver build.noindex/Mona.app
 
 echo "==> Stopping the previous version"
 packaging/scripts/preinstall
 
 echo "==> Copying files"
-ditto build/Mona.app /Applications/Mona.app
-ditto build/Mona.driver /Library/Audio/Plug-Ins/HAL/Mona.driver
+ditto build.noindex/Mona.app /Applications/Mona.app
+ditto build.noindex/Mona.driver /Library/Audio/Plug-Ins/HAL/Mona.driver
 install -m 644 packaging/com.github.mona.bridge.plist /Library/LaunchAgents/com.github.mona.bridge.plist
 chown -R root:wheel /Applications/Mona.app /Library/Audio/Plug-Ins/HAL/Mona.driver /Library/LaunchAgents/com.github.mona.bridge.plist
 chmod -R go-w /Applications/Mona.app /Library/Audio/Plug-Ins/HAL/Mona.driver

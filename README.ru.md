@@ -55,6 +55,10 @@ Focusrite, Audient, Topping, MOTU, SSL, Arturia и другими. Хуже вс
 
 После входа в систему Mona запускается сама.
 
+**Обновления.** Вскоре после запуска и дважды в день Mona смотрит, нет ли нового выпуска на GitHub. Если есть,
+в меню появляется **«Обновить Mona до …»**: Mona скачивает пакет, сверяет его SHA-256 с тем, что публикует GitHub,
+и запускает установщик (macOS спросит пароль). Та же кнопка есть в **«Вход и выход» → Tools**, а в терминале — `mona update`.
+
 <p align="center"><img src="assets/screenshots/voice.png" width="860" alt="Окно Mona: страница микрофона"></p>
 <p align="center"><img src="assets/screenshots/app.png" width="860" alt="Страница программы"></p>
 <p align="center"><img src="assets/screenshots/setup.png" width="860" alt="Вход и выход"></p>
@@ -174,6 +178,7 @@ mona set --mix 1 --gain 6 --limiter on
 mona status                                 # состояние моста, заполнение буфера, дрейф, обрывы
 mona meter 10                               # 10 секунд записи с Mona и уровни
 mona on | off
+mona update [--check]                       # последний выпуск с GitHub
 ```
 
 ## Сборка из исходников
@@ -184,7 +189,7 @@ mona on | off
 git clone https://github.com/rozeppo/mona && cd mona
 make test       # симуляция DSP (дрейф, смена частоты, щелчки) + драйвер с имитацией HAL
 ./install.sh    # сборка и установка (спросит пароль)
-make dist       # build/Mona-x.y.z.pkg
+make dist       # build.noindex/Mona-x.y.z.pkg
 ```
 
 Релизы собирает GitHub Actions, когда отправляется тег `v*`.

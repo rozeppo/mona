@@ -864,6 +864,7 @@ static void usage(void) {
            "  mona start | stop               start/stop the background bridge\n"
            "  mona meter [seconds]            record from Mona and show levels\n"
            "  mona on | off                    turn the bridge on/off (same as the menu bar switch)\n"
+           "  mona update [--check]           get the latest GitHub release (asks for the password to install)\n"
            "  mona run [--headless]            run the bridge (menu bar icon unless --headless)\n", CM_VERSION);
 }
 
@@ -1005,6 +1006,7 @@ int main(int argc, char **argv) {
     if (!strcmp(c, "stop"))   return cmd_stop();
     if (!strcmp(c, "run"))    return cmd_run_agent(!(argc > 2 && !strcmp(argv[2], "--headless")));
     if (!strcmp(c, "menubar")) return mona_menubar_main();
+    if (!strcmp(c, "update")) { extern int mona_update_cli(int, char **); return mona_update_cli(argc, argv); }
     if (!strcmp(c, "scope"))   return mona_scope_main();
     if (!strcmp(c, "on") || !strcmp(c, "off")) { mona_set_enabled(!strcmp(c, "on")); printf("Mona %s\n", strcmp(c, "on") ? "off" : "on"); return 0; }
     if (!strcmp(c, "meter"))  return cmd_meter(argc > 2 ? atoi(argv[2]) : 10);

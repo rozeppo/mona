@@ -12,6 +12,7 @@
 #import <AudioUnit/AUCocoaUIView.h>
 #import <CoreAudioKit/CoreAudioKit.h>
 #include "mona.h"
+#import "update.h"
 #include "meters.h"
 #include "plughost.h"
 
@@ -3439,7 +3440,7 @@ static void Row(NSArray<NSView *> *views, CGFloat x0, CGFloat x1, CGFloat yTop) 
 @property (strong) MKLed *loopLed, *recLed, *limLed, *stereoLed;
 @property (strong) MKMeter *bigIn;
 @property (strong) NSTextField *recTime, *inNote, *monNote, *recNote, *appsNote, *routeLabel;
-@property (strong) MKPush *filesBtn, *resetAppsBtn, *scopeBtn, *webBtn;
+@property (strong) MKPush *filesBtn, *resetAppsBtn, *scopeBtn, *webBtn, *updBtn;
 @property (strong) NSMutableDictionary<NSString *, NSNumber *> *pendingCfg;
 @property int loopChannel;
 @property (strong) MKKnob *volKnob;
@@ -4969,6 +4970,13 @@ static BOOL ABKey(const chain_key *k) { return (!strncmp(k->key, "eq", 2) || !st
         self.webBtn = [[MKPush alloc] initWithLabel:@"WEBSITE & HELP"]; [self.toolsPanel addSubview:self.webBtn];
         self.webBtn.pressed = ^{ [[NSWorkspace sharedWorkspace] openURL:[NSURL URLWithString:home]]; };
     }
+    if (mona_update_repo()) {                                           // updates from GitHub releases (update.m), same state as the menu's line
+        self.updBtn = [[MKPush alloc] initWithLabel:@"CHECK FOR UPDATES"]; [self.toolsPanel addSubview:self.updBtn];
+        self.updBtn.pressed = ^{ if (mona_update_state() == MonaUpdateAvailable) mona_update_install(); else mona_update_check(); };
+        [[NSNotificationCenter defaultCenter] addObserverForName:MonaUpdateChanged object:nil queue:[NSOperationQueue mainQueue]
+                                                      usingBlock:^(NSNotification *n) { (void)n; [w syncUpdate]; }];
+        [self syncUpdate];
+    }
 
     // app page: where it goes in the mic, how loud, and where it is heard
     self.destSeg = [[MKSeg alloc] initKey:@"app.dest" titles:@[@"MONO", @"STEREO", @"BOTH"] values:@[@0, @1, @2]];
@@ -5122,6 +5130,27 @@ static NSString *ChanName(NSString *uid, int c) {
     // tools
     [self.scopeBtn setFrameOrigin:NSMakePoint(22, 46)];
     if (self.webBtn) [self.webBtn setFrameOrigin:NSMakePoint(NSMaxX(self.scopeBtn.frame) + 14, 46)];
+    if (self.updBtn) [self.updBtn setFrameOrigin:NSMakePoint(22, 76)];
+}
+// The update button says where it is: check / update to X / downloading / installing / up to date / failed (tooltip: why).
+- (void)syncUpdate {
+    if (!self.updBtn) return;
+    NSString *v = mona_update_latest() ?: @"", *t;
+    switch (mona_update_state()) {
+    case MonaUpdateAvailable: t = [NSString stringWithFormat:@"UPDATE TO %@", v]; break;
+    case MonaUpdateChecking: t = @"CHECKING…"; break;
+    case MonaUpdateDownloading: t = [NSString stringWithFormat:@"DOWNLOADING %d %%", (int)lround(mona_update_progress() * 100)]; break;
+    case MonaUpdateInstalling: t = @"INSTALLING…"; break;
+    case MonaUpdateCurrent: t = [NSString stringWithFormat:@"UP TO DATE · %@", mona_update_current()]; break;
+    case MonaUpdateFailed: t = @"UPDATE FAILED · RETRY"; break;
+    default: t = @"CHECK FOR UPDATES"; break;
+    }
+    self.updBtn.label = t; self.updBtn.lit = mona_update_state() == MonaUpdateAvailable;
+    NSFont *f = F(8.5, NSFontWeightBold);
+    [self.updBtn setFrameSize:NSMakeSize(ceil([t sizeWithAttributes:@{NSFontAttributeName: f, NSKernAttributeName: @0.8}].width) + 14, 18)];
+    self.updBtn.toolTip = mona_update_state() == MonaUpdateFailed ? mona_update_error()
+                        : [NSString stringWithFormat:SS(@"Обновления с GitHub (%@): скачать, проверить и установить; macOS спросит пароль", @"Updates from GitHub (%@): download, verify and install; macOS asks for the password"), mona_update_repo()];
+    [self.updBtn setNeedsDisplay:YES];
 }
 - (void)sendAppToMic:(BOOL)on {
     if (!self.target || [self.target isEqual:@"voice"]) return;

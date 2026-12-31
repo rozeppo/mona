@@ -53,6 +53,11 @@ for example the XLR jack your mic is plugged into. It needs no BlackHole, no Loo
 
 When you log in, Mona starts on its own.
 
+**Updates.** Mona checks GitHub for a new release soon after it starts and twice a day. When there is one,
+the menu shows **Update Mona to …**: Mona downloads the package, checks its SHA-256 against the one GitHub
+publishes, and runs the installer (macOS asks for your password). The same button is in **Input & output → Tools**,
+and `mona update` does it from the terminal.
+
 <p align="center"><img src="assets/screenshots/voice.png" width="860" alt="The Mona window: microphone page"></p>
 <p align="center"><img src="assets/screenshots/app.png" width="860" alt="An app page"></p>
 <p align="center"><img src="assets/screenshots/setup.png" width="860" alt="Input & output"></p>
@@ -172,6 +177,7 @@ mona set --mix 1 --gain 6 --limiter on
 mona status                                 # bridge state, buffer fill, drift, dropouts
 mona meter 10                               # record Mona for 10 s and print levels
 mona on | off
+mona update [--check]                       # get the latest GitHub release
 ```
 
 ## Build from source
@@ -182,7 +188,7 @@ Needs only the Xcode Command Line Tools (`xcode-select --install`).
 git clone https://github.com/rozeppo/mona && cd mona
 make test       # DSP simulation (drift, rate conversion, clicks) + the driver loaded with a mock HAL
 ./install.sh    # build and install (asks for your password)
-make dist       # build/Mona-x.y.z.pkg
+make dist       # build.noindex/Mona-x.y.z.pkg
 ```
 
 Releases are built by GitHub Actions when a `v*` tag is pushed.

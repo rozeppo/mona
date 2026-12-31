@@ -1,10 +1,11 @@
 # Mona - build everything with Xcode Command Line Tools only.
-VERSION   := 1.3.0
-HOMEPAGE  ?=
+VERSION   := 1.4.0
+HOMEPAGE  ?= https://github.com/rozeppo/mona
 ARCHS     ?= -arch arm64 -arch x86_64
 MINOS     := -mmacosx-version-min=11.0
 CFLAGS    := -O2 -Wall -Wextra -std=c11 $(ARCHS) $(MINOS)
-BUILD     := build
+# .noindex: Spotlight skips the built Mona.app copies (no extra "Mona" in search)
+BUILD     := build.noindex
 DRIVER    := $(BUILD)/Mona.driver
 APP       := $(BUILD)/Mona.app
 FEED_HIDDEN ?= 1
@@ -26,7 +27,7 @@ $(DRIVER)/Contents/MacOS/Mona: driver/MonaDriver.c driver/Info.plist
 	codesign --force --deep --sign - $(DRIVER)
 
 app: $(APP)/Contents/MacOS/mona
-$(APP)/Contents/MacOS/mona: Makefile bridge/main.c bridge/dsp.h bridge/config.h bridge/mic_permission.m bridge/menubar.m bridge/settings.m bridge/chain.h bridge/meters.h bridge/meters.c bridge/plughost.h bridge/plughost.c bridge/scope.m bridge/apps.m bridge/apps.h bridge/extras.c bridge/extras.h bridge/voicefx.h bridge/mona.h uninstall.sh packaging/Info.plist assets/Mona.icns assets/MonaTemplate.png assets/MonaTemplate@2x.png
+$(APP)/Contents/MacOS/mona: Makefile bridge/main.c bridge/dsp.h bridge/config.h bridge/mic_permission.m bridge/menubar.m bridge/settings.m bridge/chain.h bridge/meters.h bridge/meters.c bridge/plughost.h bridge/plughost.c bridge/scope.m bridge/apps.m bridge/apps.h bridge/extras.c bridge/extras.h bridge/voicefx.h bridge/mona.h bridge/update.h bridge/update.m uninstall.sh packaging/Info.plist assets/Mona.icns assets/MonaTemplate.png assets/MonaTemplate@2x.png
 	mkdir -p $(APP)/Contents/MacOS $(APP)/Contents/Resources
 	cp assets/Mona.icns assets/MonaTemplate.png assets/MonaTemplate@2x.png uninstall.sh $(APP)/Contents/Resources/
 	cp -R packaging/ru.lproj packaging/en.lproj $(APP)/Contents/Resources/
@@ -37,10 +38,11 @@ $(APP)/Contents/MacOS/mona: Makefile bridge/main.c bridge/dsp.h bridge/config.h 
 	clang -O2 -Wall -Wextra $(ARCHS) $(MINOS) -fobjc-arc -c -o $(BUILD)/scope.o bridge/scope.m
 	clang -O2 -Wall -Wextra $(ARCHS) $(MINOS) -fobjc-arc -c -o $(BUILD)/settings.o bridge/settings.m
 	clang -O2 -Wall -Wextra $(ARCHS) $(MINOS) -fobjc-arc -c -o $(BUILD)/apps.o bridge/apps.m
+	clang -O2 -Wall -Wextra $(ARCHS) $(MINOS) -fobjc-arc -c -o $(BUILD)/update.o bridge/update.m
 	clang $(CFLAGS) -c -o $(BUILD)/extras.o bridge/extras.c
 	clang $(CFLAGS) -c -o $(BUILD)/meters.o bridge/meters.c
 	clang $(CFLAGS) -c -o $(BUILD)/plughost.o bridge/plughost.c
-	clang $(ARCHS) $(MINOS) -o $@ $(BUILD)/main.o $(BUILD)/mic_permission.o $(BUILD)/menubar.o $(BUILD)/scope.o $(BUILD)/settings.o $(BUILD)/apps.o $(BUILD)/extras.o $(BUILD)/meters.o $(BUILD)/plughost.o \
+	clang $(ARCHS) $(MINOS) -o $@ $(BUILD)/main.o $(BUILD)/mic_permission.o $(BUILD)/menubar.o $(BUILD)/scope.o $(BUILD)/settings.o $(BUILD)/apps.o $(BUILD)/update.o $(BUILD)/extras.o $(BUILD)/meters.o $(BUILD)/plughost.o \
 	    -framework CoreAudio -framework CoreFoundation -framework AVFoundation -framework Foundation -framework AppKit -framework Carbon -framework Accelerate -framework AudioToolbox -framework CoreAudioKit -framework QuartzCore
 	codesign --force --deep --sign - $(APP)
 
@@ -59,7 +61,7 @@ clean:
 icons:
 	swift scripts/make_icons.swift assets
 
-# Installer package for GitHub releases: build/Mona-$(VERSION).pkg
+# Installer package for GitHub releases: build.noindex/Mona-$(VERSION).pkg
 PKGROOT := $(BUILD)/pkgroot
 dist: all
 	rm -rf $(PKGROOT) && mkdir -p $(PKGROOT)/Applications $(PKGROOT)/Library/Audio/Plug-Ins/HAL $(PKGROOT)/Library/LaunchAgents

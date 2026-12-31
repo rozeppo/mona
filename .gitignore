@@ -1,4 +1,5 @@
 build/
+build.noindex/
 *.o
 .DS_Store
 .claude/

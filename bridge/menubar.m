@@ -6,7 +6,10 @@
 #import <AppKit/AppKit.h>
 #import <Carbon/Carbon.h>
 #include <signal.h>
+#include <fcntl.h>
+#include <sys/file.h>
 #include "mona.h"
+#import "update.h"
 
 static BOOL gRU;
 static NSString *L(NSString *ru, NSString *en) { return gRU ? ru : en; }
@@ -197,6 +200,7 @@ static void EditApp(NSString *bundle, void (^change)(chain_params *p)) {
 @property (strong) dispatch_source_t sigterm;
 @property (strong) NSImage *icon, *mutedIcon;
 @property (strong) NSMenuItem *recItem;
+@property BOOL updateAsked;                 // the user pressed "Check for updates": say so when it is the latest
 @end
 
 // Global ⌃⌥M toggles "Mute voice" from any app (Carbon hot keys need no Accessibility permission).
@@ -258,6 +262,10 @@ static NSImage *Slashed(NSImage *base) {
     [[NSDistributedNotificationCenter defaultCenter] addObserverForName:@"com.github.mona.open" object:nil queue:[NSOperationQueue mainQueue]
                                                             usingBlock:^(NSNotification *n) { (void)n; mona_show_settings("voice"); }];   // Mona opened from Launchpad
 
+    [[NSNotificationCenter defaultCenter] addObserverForName:MonaUpdateChanged object:nil queue:[NSOperationQueue mainQueue]
+                                                  usingBlock:^(NSNotification *n) { (void)n; [self rebuildMenu]; }];
+    mona_update_schedule();                                             // GitHub releases: soon after start, then twice a day
+
     [self refresh];
 }
 
@@ -269,7 +277,7 @@ static NSImage *Slashed(NSImage *base) {
     it.state = on ? NSControlStateValueOn : NSControlStateValueOff;
     if (!a) it.enabled = NO;
     // Settings keep the menu open; items that open a window or quit close it as usual.
-    if (a && a != @selector(openSettings:) && a != @selector(quit:)) {
+    if (a && a != @selector(openSettings:) && a != @selector(quit:) && a != @selector(installUpdate:)) {
         MonaItemView *v = [[MonaItemView alloc] initWithFrame:NSMakeRect(0, 0, 100, [MonaItemView rowHeight])];
         v.autoresizingMask = NSViewWidthSizable;
         it.view = v;
@@ -370,6 +378,28 @@ static void SyncMenu(NSMenu *old, NSMenu *now) {
         }
     }
     [m addItem:[NSMenuItem separatorItem]];
+    if (mona_update_repo()) {                                           // updates from GitHub, one line that says where it is
+        NSString *v = mona_update_latest() ?: @"";
+        switch (mona_update_state()) {
+        case MonaUpdateAvailable: {
+            NSMenuItem *u = [self add:m title:[NSString stringWithFormat:L(@"Обновить Mona до %@…", @"Update Mona to %@…"), v] action:@selector(installUpdate:) tag:0 checked:NO];
+            u.attributedTitle = [[NSAttributedString alloc] initWithString:u.title attributes:@{NSFontAttributeName: [NSFont boldSystemFontOfSize:[NSFont menuFontOfSize:0].pointSize]}];
+            break;
+        }
+        case MonaUpdateChecking: [self add:m title:L(@"Проверка обновлений…", @"Checking for updates…") action:nil tag:0 checked:NO]; break;
+        case MonaUpdateDownloading:
+            [self add:m title:[NSString stringWithFormat:L(@"Загрузка обновления… %d%%", @"Downloading the update… %d%%"), (int)lround(mona_update_progress() * 100)] action:nil tag:0 checked:NO]; break;
+        case MonaUpdateInstalling: [self add:m title:L(@"Установка обновления…", @"Installing the update…") action:nil tag:0 checked:NO]; break;
+        case MonaUpdateFailed:
+            [self add:m title:mona_update_error() ?: @"" action:nil tag:0 checked:NO];
+            [self add:m title:L(@"Проверить обновления", @"Check for updates") action:@selector(checkUpdates:) tag:0 checked:NO]; break;
+        case MonaUpdateCurrent:
+            if (self.updateAsked) { [self add:m title:[NSString stringWithFormat:L(@"Mona %@ — последняя версия", @"Mona %@ is up to date"), mona_update_current()] action:nil tag:0 checked:NO]; break; }
+            /* fall through */
+        default: [self add:m title:L(@"Проверить обновления", @"Check for updates") action:@selector(checkUpdates:) tag:0 checked:NO]; break;
+        }
+        [m addItem:[NSMenuItem separatorItem]];
+    }
     NSMenuItem *q = [self add:m title:L(@"Выйти", @"Quit") action:@selector(quit:) tag:0 checked:NO];
     q.keyEquivalent = @"q";
     [self refresh];
@@ -400,6 +430,8 @@ static void SyncMenu(NSMenu *old, NSMenu *now) {
 
 - (void)toggleRecord:(id)s          { (void)s; mona_set_recording(!mona_recording()); [self refreshMenu]; }
 - (void)openSettings:(NSMenuItem *)it { mona_show_settings([it.representedObject UTF8String]); }
+- (void)checkUpdates:(id)sender { (void)sender; self.updateAsked = YES; mona_update_check(); }
+- (void)installUpdate:(id)sender { (void)sender; mona_update_install(); }
 - (void)toggleMute:(id)s            { (void)s; mona_set_muted(!mona_muted()); [self refreshMenu]; }
 - (void)toggle:(id)s                 { (void)s; mona_set_enabled(!mona_enabled()); [self refreshMenu]; }
 
@@ -435,10 +467,14 @@ static void DetectLanguage(void) {
 int mona_menubar_main(void) {
     @autoreleasepool {
         DetectLanguage();
-        // One instance only (login agent + manual launch from Launchpad).
-        NSString *bid = [[NSBundle mainBundle] bundleIdentifier] ?: @"com.github.mona.bridge";
-        for (NSRunningApplication *a in [NSRunningApplication runningApplicationsWithBundleIdentifier:bid])
-            if (a.processIdentifier != getpid()) return 3;   // another menu bar instance is running
+        // One instance only. A lock, not "another app with our bundle id": opening Mona.app from Spotlight or
+        // Launchpad runs a short launcher process with the same bundle id (it starts the agent, then waits ~2 s to
+        // ask for the window), and the menu bar the agent spawns meanwhile took it for a second instance and quit
+        // for good. The lock is held only by a menu bar and goes away with its process, even after a crash.
+        NSString *dir = [NSHomeDirectory() stringByAppendingPathComponent:@"Library/Caches/com.github.mona"];
+        [[NSFileManager defaultManager] createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:nil];
+        int lk = open([dir stringByAppendingPathComponent:@"menubar.lock"].fileSystemRepresentation, O_RDWR | O_CREAT | O_CLOEXEC, 0600);
+        if (lk >= 0 && flock(lk, LOCK_EX | LOCK_NB) != 0) return 3;     // another menu bar instance is running
 
         NSApplication *app = [NSApplication sharedApplication];
         app.activationPolicy = NSApplicationActivationPolicyAccessory;
