@@ -1249,15 +1249,12 @@ static int FreeBand(const chain_params *p) { for (int b = 0; b < CHAIN_BANDS; b+
         double perOct = pl.size.width / log2(_f1 / _f0);
         if (!major && perOct < 90) continue;
         [RGB(0xffffff, m == 1 ? 0.06 : 0.035) setFill]; FillOver(NSMakeRect(x, pl.origin.y, 1, pl.size.height));
-        if (!self.piano && x - lastLbl > 30 && (major || perOct > 160)) {
-            Text(f >= 1000 ? [NSString stringWithFormat:@"%gk", f / 1000] : [NSString stringWithFormat:@"%g", f], NSMakePoint(x, pl.origin.y - 15), gf, kFaint, 1, 0);
+        BOOL edge = x - pl.origin.x < 14 || NSMaxX(pl) - x < 14;        // nothing printed against the frame
+        BOOL whole = _f0 <= EQ_F0 * 1.01 && _f1 >= EQ_F1 * 0.99;
+        if (!self.piano && !edge && (!whole || (f >= 20 && f <= 20000)) && x - lastLbl > 30 && (major || perOct > 160)) {
+            [self freqLabel:f >= 1000 ? [NSString stringWithFormat:@"%gk", f / 1000] : [NSString stringWithFormat:@"%g", f] x:x plot:pl font:gf];
             lastLbl = x;
         }
-    }
-    if (!self.piano && _f1 > EQ_F1 * 0.99) {                              // the top of the range is 30 kHz, not the last 1-2-5 step
-        CGFloat x = round([self xOf:EQ_F1]);
-        CGFloat lw = [@"30k" sizeWithAttributes:@{NSFontAttributeName: gf}].width;   // both labels are about as wide
-        if (x - lastLbl > lw + 3) Text(@"30k", NSMakePoint(x, pl.origin.y - 15), gf, kFaint, 1, 0);
     }
     // gold EQ scale, then the grey analyser scale, both on the right
     float stp = R <= 3 ? 1 : R <= 6 ? 2 : R <= 12 ? 3 : 6;
@@ -1265,7 +1262,7 @@ static int FreeBand(const chain_params *p) { for (int b = 0; b < CHAIN_BANDS; b+
         CGFloat y = round([self yOf:db]);
         [RGB(0xffffff, fabsf(db) < 0.01f ? 0.11 : 0.04) setFill]; FillOver(NSMakeRect(pl.origin.x, y, pl.size.width, 1));
     }
-    [self drawScales:R plot:pl];                                        // under the spectrum, curves and dots, as in Pro-Q 3
+    [self drawScales:R plot:pl];                                        // plain digits under the spectrum and curves, as in Pro-Q 3
     // analyser: pre as a dark area, post as a cool filled spectrum with a light edge, the external one as an orange line
     CGContextSaveGState(g); CGContextClipToRect(g, pl);
     NSBezierPath *(^specPath)(const float *, BOOL) = ^NSBezierPath *(const float *v, BOOL closed) {
@@ -1413,6 +1410,15 @@ static int FreeBand(const chain_params *p) { for (int b = 0; b < CHAIN_BANDS; b+
     [self drawStrip:p plot:pl];
     _rCache = 0;
 }
+// a frequency label centred on its line, pushed inside the display at the two ends
+- (void)freqLabel:(NSString *)t x:(CGFloat)x plot:(NSRect)pl font:(NSFont *)f {
+    CGFloat w = [t sizeWithAttributes:@{NSFontAttributeName: f}].width;
+    CGFloat lx = fmin(fmax(x - w / 2, pl.origin.x + 2), NSMaxX(pl) - 2 - w);
+    Text(t, NSMakePoint(lx, pl.origin.y - 15), f, kFaint, 0, 0);
+}
+static void ScaleText(NSString *t, NSPoint p, NSFont *f, NSColor *c) {   // right-aligned at p
+    Text(t, p, f, c, 2, 0);
+}
 // gold EQ scale and grey analyser scale inside the right edge of the display, the range button above them
 - (void)drawScales:(float)R plot:(NSRect)pl {
     NSFont *gf = FM(9, NSFontWeightMedium), *af = FM(8.5, NSFontWeightMedium);
@@ -1420,11 +1426,11 @@ static int FreeBand(const chain_params *p) { for (int b = 0; b < CHAIN_BANDS; b+
     float stp = R <= 3 ? 1 : R <= 6 ? 2 : R <= 12 ? 3 : 6;
     CGFloat top = NSMaxY(pl) - 24;                                       // below the range button
     for (float db = -R + stp; db < R - 0.01f; db += stp) if ([self yOf:fabsf(db)] + 6 < top)   // in pairs, so the scale stays symmetric
-        Text(fabsf(db) < 0.01f ? @"0" : [NSString stringWithFormat:@"%+g", db], NSMakePoint(xg, round([self yOf:db]) - 5), gf, RGB(0xd9c07a, 0.85), 2, 0);
+        ScaleText(fabsf(db) < 0.01f ? @"0" : [NSString stringWithFormat:@"%+g", db], NSMakePoint(xg, round([self yOf:db]) - 6), gf, RGB(0xd9c07a, 0.9));
     if ((self.showSpec && self.spec) || (self.showPre && self.pre)) {
         int as = self.anaRange > 90 ? 20 : 10;
         for (int db = -as; db > -self.anaRange; db -= as)
-            if ([self specY:db] + 6 < top) Text([NSString stringWithFormat:@"%d", db], NSMakePoint(xa, [self specY:db] - 5), af, RGB(0x8a9196, 0.75), 2, 0);
+            if ([self specY:db] + 6 < top) ScaleText([NSString stringWithFormat:@"%d", db], NSMakePoint(xa, round([self specY:db]) - 6), af, RGB(0x8a9196, 0.85));
     }
 }
 - (void)drawRangeButton:(NSRect)pl {
@@ -2482,6 +2488,7 @@ static BOOL gDemoSignal;                               // tests: snapshots show 
 @interface MKPush : NSView
 @property (copy) NSString *label;
 @property (copy) void (^pressed)(void);
+@property (copy) void (^began)(void), (^ended)(void);                  // optional: act while held (FREEZE)
 @end
 @implementation MKPush { BOOL _down; }
 - (instancetype)initWithLabel:(NSString *)l {
@@ -2504,10 +2511,11 @@ static BOOL gDemoSignal;                               // tests: snapshots show 
     if (!_down) { [RGB(0xffffff, 0.1) setFill]; FillOver(NSMakeRect(b.origin.x + 4, b.origin.y + 1, b.size.width - 8, 1)); }
     Text(self.label, NSMakePoint(NSMidX(b), NSMidY(b) - 6 + (_down ? 0.5 : 0)), F(8.5, NSFontWeightBold), _down ? RGB(0xf3dca0, 1) : kSilk, 1, 0.8);
 }
-- (void)mouseDown:(NSEvent *)e { (void)e; _down = YES; [self setNeedsDisplay:YES]; }
+- (void)mouseDown:(NSEvent *)e { (void)e; _down = YES; [self setNeedsDisplay:YES]; if (self.began) self.began(); }
 - (void)mouseUp:(NSEvent *)e {
     BOOL in = NSPointInRect([self convertPoint:e.locationInWindow fromView:nil], self.bounds);
     _down = NO; [self setNeedsDisplay:YES];
+    if (self.ended) self.ended();
     if (in && self.pressed) self.pressed();
 }
 @end
@@ -3093,7 +3101,7 @@ static void Row(NSArray<NSView *> *views, CGFloat x0, CGFloat x1, CGFloat yTop) 
 @property (strong) MKLed *bandPower, *fxPower;
 @property (strong) MKPick *bandType, *slopeSeg, *bandPlace;
 @property (strong) MKPush *bandPrev, *bandNext, *bandDel, *anaBtn;
-@property (strong) MKHold *freezeBtn;
+@property (strong) MKPush *freezeBtn;
 @property (strong) MKLed *bandAuto;
 @property (strong) NSMutableArray<MKPick *> *picks;
 @property BOOL matching;                       // EQ Match is listening
@@ -3782,7 +3790,7 @@ static NSString *KnobHelp(NSString *key) {
     self.anaBtn = [[MKPush alloc] initWithLabel:@"ANALYSER ▾"];
     self.anaBtn.pressed = ^{ NSMenu *m = [NSMenu new]; [w analyserItems:m]; [m popUpMenuPositioningItem:nil atLocation:NSMakePoint(0, w.anaBtn.bounds.size.height + 2) inView:w.anaBtn]; };
     [self.eqPanel addSubview:self.anaBtn];
-    self.freezeBtn = [MKHold new]; self.freezeBtn.title = @"FREEZE"; [self.freezeBtn setFrameSize:NSMakeSize(58, 18)];
+    self.freezeBtn = [[MKPush alloc] initWithLabel:@"FREEZE"];
     self.freezeBtn.toolTip = SS(@"Пока держишь — спектр стоит на месте", @"Hold to freeze the spectrum");
     self.freezeBtn.began = ^{ w.eq.freeze = YES; }; self.freezeBtn.ended = ^{ w.eq.freeze = NO; };
     [self.eqPanel addSubview:self.freezeBtn];
