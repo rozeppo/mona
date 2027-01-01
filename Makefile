@@ -1,5 +1,5 @@
 # Mona - build everything with Xcode Command Line Tools only.
-VERSION   := 1.4.7
+VERSION   := 1.4.8
 HOMEPAGE  ?= https://github.com/rozeppo/mona
 ARCHS     ?= -arch arm64 -arch x86_64
 MINOS     := -mmacosx-version-min=11.0
@@ -24,6 +24,7 @@ $(DRIVER)/Contents/MacOS/Mona: driver/MonaDriver.c driver/Info.plist
 	sed 's/@VERSION@/$(VERSION)/g' driver/Info.plist > $(DRIVER)/Contents/Info.plist
 	clang $(CFLAGS) -DMONA_FEED_HIDDEN=$(FEED_HIDDEN) -bundle -fvisibility=hidden \
 	    -framework CoreAudio -framework CoreFoundation -o $@ driver/MonaDriver.c
+	/usr/libexec/PlistBuddy -c "Add :MonaDriverSource string $$(cat driver/MonaDriver.c driver/Info.plist | shasum -a 256 | cut -c1-16)-$(FEED_HIDDEN)" $(DRIVER)/Contents/Info.plist
 	codesign --force --deep --sign - $(DRIVER)
 
 app: $(APP)/Contents/MacOS/mona

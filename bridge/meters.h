@@ -9,7 +9,7 @@
 #include <string.h>
 
 #define MM_MAGIC   0x414e4f4du      // "MONA"
-#define MM_VERSION 9
+#define MM_VERSION 10
 #define MM_BANDS   24               // = CHAIN_BANDS
 #define MM_RING    8192             // processed voice, for the spectrum
 #define MM_ENTRIES 28               // 12 app mixes + 16 routes
@@ -72,6 +72,10 @@ typedef struct {
     mm_peek peek[MM_PEEKS];         // written by the bridge
     float mix_pk, mix_rate;         // what Mona's microphone sends: the voice plus the apps sent to it, linear peak
     uint64_t mix_t;                 // last write, ns
+    // The interface's own digital return of its output (E2x2: "Loopback 3"/"Loopback 4" set to Playback 1/2 in its
+    // control panel): what really plays, bit for bit, to check Mona's meters against. card_t = 0: no such channels.
+    float card_pk;
+    uint64_t card_t;
 } mona_meters;
 
 // Writer (bridge): creates the file. Reader (UI): read-only map, NULL until the bridge made it.

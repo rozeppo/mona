@@ -1,6 +1,13 @@
 # Changelog
 
-## Unreleased
+## 1.4.8 — 2027-01-01
+
+- Fix, measured: an app's level in Mona (and its sound played through Mona, and sent into the mic) was 9.6 dB low on outputs with more than two channels. Checked against the E2x2's own loopback (Loopback 3+4 = Playback 1/2), 14 checks in a row: card −11.9 / Mona −21.6, −12.7 / −22.9, −14.2 / −24.3 … The stereo mixdown tap divides by (channels / 2), ÷3 on the E2x2's six. Every tap (routes, mixes, listening) now lifts its samples back by that factor; `MONA_NO_LIFT=1` turns it off for comparison.
+- Level check against the interface itself: when the input device has channels named "Loopback 3" / "Loopback 4" (E2x2; set them to Playback 1/2 in its control panel), the bridge meters them (`card_pk`, MM_VERSION 10) — what the card really plays, bit for bit — and every 3 s while it plays writes "level check: card … | route <app> … | listen <app> …" to Mona.log, so the gap between Mona's meters and the interface is measured instead of read off two screens.
+- Installer: an update no longer restarts the Mac's sound server when the Mona driver has not changed. The check compared the driver's binary, and the same driver source built on GitHub's builder and on a local Mac are different binaries, so switching between them restarted coreaudiod, which then stayed busy for minutes (no sound anywhere, Mona waiting on its first audio call). The driver now carries a source id (`MonaDriverSource` in its Info.plist, from its source and build flags), and the installer compares that; drivers installed before it count as the one source they were all built from.
+- A new version is hard to miss: the menu bar icon gets a blue dot (drawn in the bar's own text colour, light and dark alike), and the menu opens with a bold "Mona X is out — update…" right under the status line instead of a row near the bottom. `MONA_MENU_ICON=path` renders the icon for tests.
+
+- Fix: after 1.4.7 an app played through Mona (Chrome with its compressor on) went silent, and stayed silent after quitting Mona. The 1.4.7 taps in the interface's own format (multichannel outputs) are reverted to the stereo mixdown of 1.4.6, and so is the writing to extra channels: the log of 1.4.7 showed Chrome plays on channels 1–2 only (−17.7 dBFS on both), so that guess was wrong. The 6 dB gap between Mona's meter and the E2x2's stays open.
 
 - README: the menu picture shows the new microphone row (live level, "+ Google Chrome" underneath); `MONA_MENU_APPS=bundle,…` sets the menu's app list for such pictures.
 

@@ -17,8 +17,15 @@ ln -sfn "$APP/Contents/MacOS/mona" /usr/local/bin/mona
 # Only wait for coreaudiod itself: the bridge polls for the Mona devices every 200 ms.
 NEW_SHA=$(shasum -a 256 /Library/Audio/Plug-Ins/HAL/Mona.driver/Contents/MacOS/Mona | awk '{print $1}')
 OLD_SHA=$(cat /private/var/tmp/mona-driver.sha256 2>/dev/null || true)
-rm -f /private/var/tmp/mona-driver.sha256
-if [[ "$NEW_SHA" != "$OLD_SHA" ]]; then
+NEW_SRC=$(/usr/libexec/PlistBuddy -c "Print :MonaDriverSource" /Library/Audio/Plug-Ins/HAL/Mona.driver/Contents/Info.plist 2>/dev/null || true)
+OLD_SRC=$(cat /private/var/tmp/mona-driver.src 2>/dev/null || true)
+rm -f /private/var/tmp/mona-driver.sha256 /private/var/tmp/mona-driver.src
+# Drivers installed before the source id (1.3.0 - 1.4.8) were all built from one source, the one with this id.
+[[ -z "$OLD_SRC" && -n "$OLD_SHA" ]] && OLD_SRC=f5225e1bc4853f8a-1
+CHANGED=0
+if [[ -n "$OLD_SRC" && -n "$NEW_SRC" ]]; then [[ "$OLD_SRC" != "$NEW_SRC" ]] && CHANGED=1   # same source = same driver
+elif [[ "$NEW_SHA" != "$OLD_SHA" ]]; then CHANGED=1; fi
+if [[ "$CHANGED" == 1 ]]; then
   killall coreaudiod 2>/dev/null || launchctl kickstart -k system/com.apple.audio.coreaudiod 2>/dev/null || true
   for _ in $(seq 1 20); do
     sleep 0.25

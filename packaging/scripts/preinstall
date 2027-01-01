@@ -15,9 +15,14 @@ rm -rf "/Library/Application Support/Mona"
 
 # Remember the loaded driver's hash: postinstall restarts coreaudiod only when
 # the driver really changed (after a restart coreaudiod can be busy for minutes).
+# Its source id (MonaDriverSource, set at build time from the driver's source) when it has one: the same source
+# built on another machine (GitHub's builder vs a local build) is another binary, and restarting coreaudiod for
+# that left the Mac without sound for minutes.
 OLD_DRV=/Library/Audio/Plug-Ins/HAL/Mona.driver/Contents/MacOS/Mona
-rm -f /private/var/tmp/mona-driver.sha256
+OLD_SRC=$(/usr/libexec/PlistBuddy -c "Print :MonaDriverSource" /Library/Audio/Plug-Ins/HAL/Mona.driver/Contents/Info.plist 2>/dev/null || true)
+rm -f /private/var/tmp/mona-driver.sha256 /private/var/tmp/mona-driver.src
 [[ -f "$OLD_DRV" ]] && shasum -a 256 "$OLD_DRV" | awk '{print $1}' > /private/var/tmp/mona-driver.sha256
+[[ -n "$OLD_SRC" ]] && echo "$OLD_SRC" > /private/var/tmp/mona-driver.src
 
 # Replace cleanly (no leftovers from an older build).
 rm -rf /Applications/Mona.app /Library/Audio/Plug-Ins/HAL/Mona.driver

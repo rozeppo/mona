@@ -1,7 +1,13 @@
-**Что нового в 1.4.7**
+**Что нового в 1.4.8**
+
+- Исправлено: после 1.4.7 пропадал звук программы, идущей через Mona (например Chrome с компрессором). Если звук не вернулся — перезапусти эту программу
+- Громкость программ на картах с несколькими выходами (например Topping E2x2) теперь честная: раньше Mona брала звук программы на 9,6 dB тише, и через Mona он звучал тише. Проверено по петле самой карты — цифры совпадают
+- Новую версию видно сразу: синяя точка на значке Mona и строка «Вышла Mona … — обновить» первой в меню
+- Обновление больше не перезапускает звук Мака без нужды (раньше звук мог пропасть на несколько минут)
+
+**В 1.4.7**
 
 - Компрессор программы больше не делает её громче: подъём MAKEUP у программ начинается с 0 dB (у голоса остаётся +6)
-- Многоканальные карты (например Topping E2x2): звук программы через Mona больше не тише на 6 dB, а индикатор OUTPUT совпадает с картой (проверь на слух — напиши, если нет)
 - Ручки MAKEUP и DRIVE: 0 теперь строго наверху
 - Меню: живой индикатор микрофона в стиле строк громкости, виден всегда; под ним — какие программы идут в микрофон
 - «Вход и выход» показывает программы, которые идут в микрофон
@@ -32,10 +38,16 @@
 - Всё выровнено по центру: надписи, крестики, стрелки, шапки панелей
 - Исправлено: MUTE и TO MIC на странице программы не нажимались; в списке слева понятно, кто слышит программу
 
-**What's new in 1.4.7**
+**What's new in 1.4.8**
+
+- Fixed: after 1.4.7 an app played through Mona (e.g. Chrome with its compressor on) could go silent. If it stays silent, restart that app
+- App levels on interfaces with more than two outputs (e.g. Topping E2x2) are now right: Mona took an app's sound 9.6 dB low, so it also played quieter through Mona. Checked against the interface's own loopback: the numbers match
+- A new version shows at once: a blue dot on the Mona icon and "Mona … is out — update" first in the menu
+- An update no longer restarts the Mac's sound without need (sound could drop out for minutes)
+
+**In 1.4.7**
 
 - An app's compressor no longer makes it louder: an app's MAKEUP starts at 0 dB (the voice keeps +6)
-- Multichannel interfaces (e.g. Topping E2x2): an app played through Mona is no longer 6 dB quieter, and the OUTPUT meter matches the interface
 - MAKEUP and DRIVE knobs: 0 is straight up
 - Menu: a live microphone meter styled as the volume rows, always shown, with the apps sent into the mic
 - "Input & output" shows the apps sent to the microphone

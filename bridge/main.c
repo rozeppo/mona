@@ -38,6 +38,7 @@ void cm_mic_request(void);
 // ------------------------------------------------------------------ logging
 
 static FILE *gLog = NULL;
+static void level_check(void);
 static void logf_(const char *fmt, ...) {
     char ts[32]; time_t t = time(NULL); strftime(ts, sizeof ts, "%Y-%m-%d %H:%M:%S", localtime(&t));
     va_list ap;
@@ -188,6 +189,7 @@ typedef struct {
     AudioObjectID src, feed;
     AudioDeviceIOProcID srcProc, feedProc;
     int ch0, ch1;                      // 0-based, ch1 = -1 when not mixing
+    int lb0, lb1;                      // input channels named "Loopback 3" / "Loopback 4" (the card's return), -1: none
     cm_shaper shaper;
     cm_ring ring;
     cm_resampler rs;
@@ -272,6 +274,11 @@ static OSStatus src_proc(AudioObjectID dev, const AudioTimeStamp *now, const Aud
         done += n;
     }
     note_peak(peak);
+    if (mm && fa && gB.lb0 >= 0) {                                      // what the card really plays (its loopback)
+        float cp = 0; const float *q; UInt32 qs, qf;
+        for (int k = 0; k < 2; k++) if (locate(in, k ? gB.lb1 : gB.lb0, &q, &qs, &qf)) { UInt32 m = qf < fa ? qf : fa; for (UInt32 i = 0; i < m; i++) { float v = fabsf(q[i * qs]); if (v > cp) cp = v; } }
+        mm_peak(&mm->card_pk, cp, fa, (float)gB.srcRate); mm->card_t = mm_now();
+    }
     if (mm && fa) {
         float r = (float)gB.srcRate;
         mm->rate = r;
@@ -398,6 +405,14 @@ static const char *bridge_start(const cm_config *c, AudioObjectID src, AudioObje
     gB.src = src; gB.feed = feed;
     gB.ch0 = c->channel - 1;
     gB.ch1 = c->mix_channel ? c->mix_channel - 1 : -1;
+    gB.lb0 = gB.lb1 = -1;
+    for (UInt32 k = 0; k < chans && k < 32; k++) {                  // the interface's return of its output, by name
+        AudioObjectPropertyAddress pn = {kAudioObjectPropertyElementName, kAudioObjectPropertyScopeInput, k + 1};
+        CFStringRef nm = NULL; UInt32 z = sizeof nm; char b[64] = "";
+        if (!AudioObjectGetPropertyData(src, &pn, 0, NULL, &z, &nm) && nm) { CFStringGetCString(nm, b, sizeof b, kCFStringEncodingUTF8); CFRelease(nm); }
+        if (!strcmp(b, "Loopback 3")) gB.lb0 = (int)k;
+        if (!strcmp(b, "Loopback 4")) gB.lb1 = (int)k;
+    }
     get_str(src, kAudioObjectPropertyName, gB.srcName, sizeof gB.srcName);
     get_str(src, kAudioDevicePropertyDeviceUID, gB.srcUID, sizeof gB.srcUID);
     gB.srcRate = get_f64(src, kAudioDevicePropertyNominalSampleRate, 48000);
@@ -588,6 +603,7 @@ void mona_engine_tick(void) {
         mona_apps_update(gE.cfg.apps, gB.dstRate, gB.running && gE.cfg.apps[0]);
         mona_routes_update(gE.cfg.routes);
         mona_peeks_update();
+        level_check();
         mona_mon_update(gE.cfg.monitor, gB.dstRate, gB.running && gE.cfg.monitor[0]);
     }
     mona_rec_tick(gB.running && gE.cfg.record, gB.dstRate);
@@ -597,6 +613,30 @@ void mona_engine_tick(void) {
         write_status(gE.state, gE.detail, &gE.cfg, gE.peak, gE.perm);
         gE.lastStatus = time(NULL); gE.lastPeak = gE.peak; gE.peak = 0;
     }
+}
+
+// Every 3 s while the card's return plays: its level next to Mona's own meters, in Mona.log, so a gap between
+// what Mona shows and what the interface plays is a number (route = Mona's output for an app it plays,
+// listen = the level Mona reads from an app it does not touch, mic = what the microphone sends).
+static void level_check(void) {
+    static time_t last;
+    mona_meters *mm = gMM; uint64_t ns = mm_now();
+    if (!mm || !mm->card_t || ns - mm->card_t > 400000000ull || time(NULL) - last < 3) return;
+    float card = mm->card_pk > 1e-6f ? 20 * log10f(mm->card_pk) : -120;
+    if (card < -60) return;
+    last = time(NULL);
+    char b[1024]; size_t o = 0;
+    for (int i = 0; i < MM_ENTRIES && o < sizeof b - 200; i++) {
+        const mm_entry *e = &mm->e[i];
+        if (!e->bundle[0] || ns - e->t > 400000000ull) continue;
+        o += (size_t)snprintf(b + o, sizeof b - o, " | %s %s %.1f", i < 12 ? "mix" : "route", e->bundle, e->pk > 1e-6f ? 20 * log10f(e->pk) : -120);
+    }
+    for (int i = 0; i < MM_PEEKS && o < sizeof b - 200; i++) {
+        const mm_peek *pe = &mm->peek[i];
+        if (!pe->bundle[0] || ns - pe->t > 400000000ull) continue;
+        o += (size_t)snprintf(b + o, sizeof b - o, " | listen %s %.1f", pe->bundle, pe->pk > 1e-6f ? 20 * log10f(pe->pk) : -120);
+    }
+    logf_("level check: card %.1f dBFS%s", card, o ? b : " | no app measured by Mona");
 }
 
 void mona_engine_shutdown(void) {

@@ -303,6 +303,27 @@ static NSImage *Slashed(NSImage *base) {
     return img;
 }
 
+// The menu bar icon with a blue dot in its top-right corner: a new version is out. A coloured dot cannot be part of
+// a template image, so the icon is drawn in the menu bar's own text colour at draw time (light and dark bars alike).
+static NSImage *Dotted(NSImage *base) {
+    NSImage *img = [NSImage imageWithSize:base.size flipped:NO drawingHandler:^BOOL(NSRect r) {
+        NSImage *tinted = [NSImage imageWithSize:r.size flipped:NO drawingHandler:^BOOL(NSRect q) {
+            [base drawInRect:q];
+            [NSColor.labelColor set]; NSRectFillUsingOperation(q, NSCompositingOperationSourceIn);
+            return YES;
+        }];
+        [tinted drawInRect:r];
+        CGFloat d = round(r.size.height * 0.36);
+        NSRect dot = NSMakeRect(NSMaxX(r) - d, NSMaxY(r) - d, d, d);
+        [[NSColor clearColor] set];
+        NSRectFillUsingOperation(NSInsetRect(dot, -1.2, -1.2), NSCompositingOperationClear);   // a gap around the dot
+        [NSColor.systemBlueColor setFill]; [[NSBezierPath bezierPathWithOvalInRect:dot] fill];
+        return YES;
+    }];
+    img.template = NO;
+    return img;
+}
+
 @implementation MonaController
 
 - (void)applicationDidFinishLaunching:(NSNotification *)n {
@@ -420,6 +441,11 @@ static void SyncMenu(NSMenu *old, NSMenu *now) {
 - (void)buildInto:(NSMenu *)m {
     [m removeAllItems];
     self.stateItem = [self add:m title:@"Mona" action:nil tag:0 checked:NO];
+    if (mona_update_repo() && mona_update_state() == MonaUpdateAvailable) {   // a new version: said first, where the eye lands
+        NSMenuItem *u = [self add:m title:[NSString stringWithFormat:L(@"Вышла Mona %@ — обновить…", @"Mona %@ is out — update…"), mona_update_latest() ?: @""] action:@selector(installUpdate:) tag:0 checked:NO];
+        u.attributedTitle = [[NSAttributedString alloc] initWithString:u.title attributes:@{NSFontAttributeName: [NSFont boldSystemFontOfSize:[NSFont menuFontOfSize:0].pointSize]}];
+        u.image = [NSImage imageWithSystemSymbolName:@"arrow.down.circle.fill" accessibilityDescription:nil];
+    }
     self.levelItem = [self add:m title:@"" action:nil tag:0 checked:NO]; self.levelItem.view = [MonaLevelRow new];
     [m addItem:[NSMenuItem separatorItem]];
     {   // the app window: microphone, apps, effects, plugins
@@ -459,13 +485,8 @@ static void SyncMenu(NSMenu *old, NSMenu *now) {
     }
     [m addItem:[NSMenuItem separatorItem]];
     if (mona_update_repo()) {                                           // updates from GitHub, one line that says where it is
-        NSString *v = mona_update_latest() ?: @"";
         switch (mona_update_state()) {
-        case MonaUpdateAvailable: {
-            NSMenuItem *u = [self add:m title:[NSString stringWithFormat:L(@"Обновить Mona до %@…", @"Update Mona to %@…"), v] action:@selector(installUpdate:) tag:0 checked:NO];
-            u.attributedTitle = [[NSAttributedString alloc] initWithString:u.title attributes:@{NSFontAttributeName: [NSFont boldSystemFontOfSize:[NSFont menuFontOfSize:0].pointSize]}];
-            break;
-        }
+        case MonaUpdateAvailable: break;                                // at the top of the menu
         case MonaUpdateChecking: [self add:m title:L(@"Проверка обновлений…", @"Checking for updates…") action:nil tag:0 checked:NO]; break;
         case MonaUpdateDownloading:
             [self add:m title:[NSString stringWithFormat:L(@"Загрузка обновления… %d%%", @"Downloading the update… %d%%"), (int)lround(mona_update_progress() * 100)] action:nil tag:0 checked:NO]; break;
@@ -498,7 +519,8 @@ static void SyncMenu(NSMenu *old, NSMenu *now) {
                        : L(@"Идёт запись — остановить (ждёт источник)", @"Recording — stop (waiting for the input)"))
             : L(@"Записать Mona Stereo в файл", @"Record Mona Stereo to a file");
     }
-    if (self.icon) self.item.button.image = mona_muted() ? self.mutedIcon : self.icon;
+    BOOL fresh = mona_update_repo() && mona_update_state() == MonaUpdateAvailable;    // a new version: a blue dot on the icon
+    if (self.icon) self.item.button.image = fresh ? Dotted(mona_muted() ? self.mutedIcon : self.icon) : mona_muted() ? self.mutedIcon : self.icon;
     self.item.button.toolTip = mona_muted() ? [self.stateItem.title stringByAppendingString:L(@" · голос заглушён (⌃⌥M)", @" · voice muted (⌃⌥M)")]
                                             : self.stateItem.title;
 }
@@ -622,6 +644,22 @@ int mona_menu_dump(const char *lang) {
             [c rebuildMenu];
         }
         DumpMenu(c.menu, 0);
+        if (getenv("MONA_MENU_ICON")) {                          // tests: the menu bar icon as it would show now, on light and dark bars
+            NSImage *ic = mona_update_state() == MonaUpdateAvailable ? Dotted([NSImage imageNamed:@"MonaTemplate"]) : [NSImage imageNamed:@"MonaTemplate"];
+            NSBitmapImageRep *rep = [[NSBitmapImageRep alloc] initWithBitmapDataPlanes:NULL pixelsWide:160 pixelsHigh:44 bitsPerSample:8 samplesPerPixel:4 hasAlpha:YES isPlanar:NO colorSpaceName:NSDeviceRGBColorSpace bytesPerRow:0 bitsPerPixel:0];
+            [NSGraphicsContext saveGraphicsState]; [NSGraphicsContext setCurrentContext:[NSGraphicsContext graphicsContextWithBitmapImageRep:rep]];
+            for (int k = 0; k < 2; k++) {
+                NSAppearance *ap = [NSAppearance appearanceNamed:k ? NSAppearanceNameDarkAqua : NSAppearanceNameAqua];
+                [ap performAsCurrentDrawingAppearance:^{
+                    [(k ? [NSColor colorWithWhite:0.15 alpha:1] : [NSColor colorWithWhite:0.93 alpha:1]) setFill]; NSRectFill(NSMakeRect(k * 80, 0, 80, 44));
+                    NSRect r = NSMakeRect(k * 80 + 22, 4, 36, 36);
+                    if (ic.template) { NSImage *t = [NSImage imageWithSize:r.size flipped:NO drawingHandler:^BOOL(NSRect q) { [ic drawInRect:q]; [NSColor.labelColor set]; NSRectFillUsingOperation(q, NSCompositingOperationSourceIn); return YES; }]; [t drawInRect:r]; }
+                    else [ic drawInRect:r];
+                }];
+            }
+            [NSGraphicsContext restoreGraphicsState];
+            [[rep representationUsingType:NSBitmapImageFileTypePNG properties:@{}] writeToFile:@(getenv("MONA_MENU_ICON")) atomically:YES];
+        }
         const char *vs = getenv("MONA_MENU_SNAPSHOT");       // README / tests: the real menu items, rendered offscreen (never pops the menu)
         if (vs) {
             CGFloat W = 320, pad = 6;
