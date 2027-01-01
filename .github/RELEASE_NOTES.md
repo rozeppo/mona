@@ -1,4 +1,9 @@
-**Что нового в 1.4.8**
+**Что нового в 1.4.9**
+
+- Лог Mona больше не растёт без конца: не больше ~4 МБ на диске
+- Проверка громкости по петле карты выключена по умолчанию (включается файлом ~/.config/mona/level-check)
+
+**В 1.4.8**
 
 - Исправлено: после 1.4.7 пропадал звук программы, идущей через Mona (например Chrome с компрессором). Если звук не вернулся — перезапусти эту программу
 - Громкость программ на картах с несколькими выходами (например Topping E2x2) теперь честная: раньше Mona брала звук программы на 9,6 dB тише, и через Mona он звучал тише. Проверено по петле самой карты — цифры совпадают
@@ -38,7 +43,12 @@
 - Всё выровнено по центру: надписи, крестики, стрелки, шапки панелей
 - Исправлено: MUTE и TO MIC на странице программы не нажимались; в списке слева понятно, кто слышит программу
 
-**What's new in 1.4.8**
+**What's new in 1.4.9**
+
+- Mona's log no longer grows without end: at most ~4 MB on disk
+- The level check against the interface's loopback is off by default (turn it on with the file ~/.config/mona/level-check)
+
+**In 1.4.8**
 
 - Fixed: after 1.4.7 an app played through Mona (e.g. Chrome with its compressor on) could go silent. If it stays silent, restart that app
 - App levels on interfaces with more than two outputs (e.g. Topping E2x2) are now right: Mona took an app's sound 9.6 dB low, so it also played quieter through Mona. Checked against the interface's own loopback: the numbers match

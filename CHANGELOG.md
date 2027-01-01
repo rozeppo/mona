@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.4.9 — 2027-01-01
+
+- The level check against the interface's loopback is off unless `~/.config/mona/level-check` exists (`touch` it to turn it on, delete it to turn it off; looked for once a minute): it wrote a line every 3 s while the card's return played, so left on it grew the log by megabytes a day.
+- Mona.log stays small: past 2 MB it becomes Mona.log.1 when the bridge starts (the copy before is dropped), at most ~4 MB on disk. It had no limit.
+
 ## 1.4.8 — 2027-01-01
 
 - Fix, measured: an app's level in Mona (and its sound played through Mona, and sent into the mic) was 9.6 dB low on outputs with more than two channels. Checked against the E2x2's own loopback (Loopback 3+4 = Playback 1/2), 14 checks in a row: card −11.9 / Mona −21.6, −12.7 / −22.9, −14.2 / −24.3 … The stereo mixdown tap divides by (channels / 2), ÷3 on the E2x2's six. Every tap (routes, mixes, listening) now lifts its samples back by that factor; `MONA_NO_LIFT=1` turns it off for comparison.

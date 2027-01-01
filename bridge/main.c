@@ -513,6 +513,10 @@ void mona_engine_init(void) {
     mm_open_writer();
     char logp[1100]; const char *home = getenv("HOME");
     snprintf(logp, sizeof logp, "%s/Library/Logs/Mona.log", home ? home : "/tmp");
+    {   // at most ~4 MB on disk: past 2 MB the log becomes Mona.log.1 (the one before is dropped) and starts over
+        struct stat ls;
+        if (stat(logp, &ls) == 0 && ls.st_size > 2 * 1024 * 1024) { char old[1100]; snprintf(old, sizeof old, "%s.1", logp); rename(logp, old); }
+    }
     gLog = fopen(logp, "a");
 
     // Let the HAL deliver notifications on its own thread; we poll anyway.
@@ -618,8 +622,11 @@ void mona_engine_tick(void) {
 // Every 3 s while the card's return plays: its level next to Mona's own meters, in Mona.log, so a gap between
 // what Mona shows and what the interface plays is a number (route = Mona's output for an app it plays,
 // listen = the level Mona reads from an app it does not touch, mic = what the microphone sends).
+// Off unless ~/.config/mona/level-check exists (looked for once a minute): it writes a line every 3 s.
 static void level_check(void) {
-    static time_t last;
+    static time_t last, looked; static bool on;
+    if (time(NULL) - looked >= 60) { looked = time(NULL); char f[1100]; cfg_path(f, sizeof f, "level-check"); on = access(f, F_OK) == 0; }
+    if (!on) return;
     mona_meters *mm = gMM; uint64_t ns = mm_now();
     if (!mm || !mm->card_t || ns - mm->card_t > 400000000ull || time(NULL) - last < 3) return;
     float card = mm->card_pk > 1e-6f ? 20 * log10f(mm->card_pk) : -120;
