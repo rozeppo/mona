@@ -1,4 +1,10 @@
-**Что нового в 1.4.9**
+**Что нового в 1.5.0**
+
+- Индикаторы INPUT / OUTPUT как на студийном железе: числа через каждые 6 dB (42 36 30 24 18 12 6 0), каждая ячейка — своё число (2 dB), при −18 полоса кончается ровно на 18
+- Жёлтый от −6, красный только 0 и выше
+- На странице программы индикаторам хватает места на все числа: меню пресетов и кнопки стали компактнее
+
+**В 1.4.9**
 
 - Лог Mona больше не растёт без конца: не больше ~4 МБ на диске
 - Проверка громкости по петле карты выключена по умолчанию (включается файлом ~/.config/mona/level-check)
@@ -43,7 +49,13 @@
 - Всё выровнено по центру: надписи, крестики, стрелки, шапки панелей
 - Исправлено: MUTE и TO MIC на странице программы не нажимались; в списке слева понятно, кто слышит программу
 
-**What's new in 1.4.9**
+**What's new in 1.5.0**
+
+- INPUT / OUTPUT meters as on studio hardware: numbers every 6 dB (42 36 30 24 18 12 6 0), each LED is one number (2 dB), at −18 the bar ends right on 18
+- Yellow from −6, red only at 0 and over
+- On an app page the meters have room for every number: the preset menu and buttons are more compact
+
+**In 1.4.9**
 
 - Mona's log no longer grows without end: at most ~4 MB on disk
 - The level check against the interface's loopback is off by default (turn it on with the file ~/.config/mona/level-check)

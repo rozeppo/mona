@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.5.0 — 2027-01-01
+
+- Header on an app page: the meters keep room for every number. The preset menu gives way first (to 150 pt), the meters only then and not below 126 pt while the window allows; the header knobs are 56 pt wide (were 62), "Reset" 88 (100), undo/redo 32 (36). At 1440 pt the meters were about 100 pt and "48 24 18" ran together; now about 124 pt with all seven numbers. On a meter narrower still a number that would touch its neighbour is left out instead of overlapping.
+- INPUT / OUTPUT meters: each LED is one number, as on a desk, and lights once the level reaches it. 2 dB a LED from −48 to 0 and one clip LED (+3), so the numbers every 6 dB, as on studio hardware (42 36 30 24 18 12 6 0, no minus sign, 8.5 pt semibold, cream, 0 in red), stand evenly three LEDs apart, a division under every LED. Colours: green, yellow from −6, red only at 0 and over (were yellow from −12, red from −3). Below −48 is silence and lights nothing.
+
 ## 1.4.9 — 2027-01-01
 
 - The level check against the interface's loopback is off unless `~/.config/mona/level-check` exists (`touch` it to turn it on, delete it to turn it off; looked for once a minute): it wrote a line every 3 s while the card's return played, so left on it grew the log by megabytes a day.

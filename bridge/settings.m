@@ -681,6 +681,12 @@ static NSString *OffText(void) { return @"OFF"; }
 @property (nonatomic) float value;  // dB
 @property BOOL scale;               // a printed dB scale under the LEDs, as on a mixing desk (the bottom 10 pt of the view)
 @end
+// With a printed scale each LED is one number, as on a desk: it lights once the level reaches its dB. 2 dB a
+// LED from -48 to 0, so the numbers every 6 dB (42 36 30 24 18 12 6 0, as on studio hardware) stand evenly,
+// three LEDs apart, each on its own LED; +3 (clip) above. Below -48 is silence and lights nothing.
+static const float kCell[] = {-48, -46, -44, -42, -40, -38, -36, -34, -32, -30, -28, -26, -24, -22, -20, -18, -16, -14, -12, -10, -8, -6, -4, -2, 0, 3};
+enum { kCells = sizeof kCell / sizeof kCell[0] };
+static uint32_t MeterColor(float db) { return db >= -0.01f ? 0xe0735a : db >= -6.01f ? 0xe9c46a : 0x93b56f; }   // red at 0 and over, yellow from -6
 @implementation MKMeter { float _peak; double _peakT, _lt; }
 - (instancetype)initWithFrame:(NSRect)f { if ((self = [super initWithFrame:f])) { _lo = -60; _hi = 3; _value = -120; _peak = -120; } return self; }
 - (void)setValue:(float)v {
@@ -696,19 +702,23 @@ static NSString *OffText(void) { return @"OFF"; }
     (void)r;
     NSRect b = self.bounds;
     if (self.scale && !self.vertical) {                      // printed scale: ticks and numbers under the LED row (y up: LEDs on top)
-        CGFloat sh = 10; NSRect leds = NSMakeRect(0, sh, b.size.width, b.size.height - sh);
-        NSFont *sf = FM(6.5, NSFontWeightMedium);
-        CGFloat len = leds.size.width - 6; float span = self.hi - self.lo;
-        for (NSNumber *n in @[@-48, @-36, @-24, @-18, @-12, @-6, @-3, @0]) {
-            float db = n.floatValue; if (db < self.lo || db > self.hi) continue;
-            CGFloat x = round(3 + (db - self.lo) / span * len) + 0.5;
-            BOOL hot = db >= -3;
-            [RGB(hot ? 0xe0735a : 0xc9c2b2, hot ? 0.6 : 0.35) setFill]; NSRectFill(NSMakeRect(x - 0.5, sh - 3, 1, 2.5));
-            if (db == -3 || db == -18) continue;                // tick only: the numbers would touch
-            NSString *t = [NSString stringWithFormat:@"%d", (int)-db];
-            NSDictionary *at = @{NSFontAttributeName: sf, NSForegroundColorAttributeName: RGB(hot ? 0xe0735a : 0xc9c2b2, hot ? 0.75 : 0.5)};
+        CGFloat sh = 14; NSRect leds = NSMakeRect(0, sh, b.size.width, b.size.height - sh);
+        NSFont *sf = [NSFont monospacedDigitSystemFontOfSize:8.5 weight:NSFontWeightSemibold];
+        CGFloat len = leds.size.width - 6, seg = (len - (kCells - 1) * 1.5) / kCells;
+        CGFloat lastL = 1e9;                                          // left edge of the number drawn last (right to left)
+        for (int k = kCells - 1; k >= 0; k--) {                      // a division under every LED, its number under the main ones
+            float db = kCell[k]; CGFloat x = round(3 + k * (seg + 1.5) + seg / 2) + 0.5;
+            BOOL main = db <= 0 && db >= -42 && fmodf(-db, 6) == 0;
+            BOOL hot = db >= 0; uint32_t c = hot ? 0xe0735a : 0xc9c2b2;       // cream; red where the LEDs turn red (0 and over)
+            if (!main) { [RGB(c, hot ? 0.45 : 0.3) setFill]; NSRectFill(NSMakeRect(x - 0.5, sh - 2, 1, 1.5)); continue; }
+            [RGB(c, hot ? 0.75 : 0.55) setFill]; NSRectFill(NSMakeRect(x - 0.5, sh - 3.5, 1, 3.5));
+            NSString *t = db == 0 ? @"0" : [NSString stringWithFormat:@"%d", (int)-db];
+            NSDictionary *at = @{NSFontAttributeName: sf, NSForegroundColorAttributeName: RGB(c, hot ? 0.95 : 0.85)};
             NSSize ts = [t sizeWithAttributes:at];
-            [t drawAtPoint:NSMakePoint(MIN(MAX(x - ts.width / 2, 0), b.size.width - ts.width), sh - 3 - ts.height + 1) withAttributes:at];
+            CGFloat tx = MIN(MAX(x - ts.width / 2, 0), b.size.width - ts.width);
+            if (tx + ts.width > lastL - 2) continue;               // a very narrow meter: leave the number out, never overlap
+            [t drawAtPoint:NSMakePoint(tx, sh - 4 - ts.height + 2) withAttributes:at];
+            lastL = tx;
         }
         CGContextTranslateCTM(NSGraphicsContext.currentContext.CGContext, 0, sh);   // the LED drawing below works from (0, 0)
         b = NSMakeRect(0, 0, leds.size.width, leds.size.height);
@@ -717,16 +727,21 @@ static NSString *OffText(void) { return @"OFF"; }
     [RGB(0x0a0b0c, 1) setFill]; [slot fill];
     [RGB(0xffffff, 0.05) setStroke]; slot.lineWidth = 0.8; [slot stroke];
     CGFloat len = (self.vertical ? b.size.height : b.size.width) - 6, th = (self.vertical ? b.size.width : b.size.height) - 6;
-    int n = MAX(4, (int)floor((len + 1.5) / 4.5)); CGFloat seg = (len - (n - 1) * 1.5) / n;
+    BOOL desk = self.scale && !self.vertical && !self.gr;
+    int n = desk ? kCells : MAX(4, (int)floor((len + 1.5) / 4.5)); CGFloat seg = (len - (n - 1) * 1.5) / n;
     float span = self.gr ? self.hi : self.hi - self.lo, step = span / n;
+    int peakCell = -1; if (desk && _peak > kCell[0] - 1) for (int k = 0; k < kCells; k++) if (_peak >= kCell[k] - 0.05f) peakCell = k;
     CGContextRef g = NSGraphicsContext.currentContext.CGContext;
     for (int i = 0; i < n; i++) {
         BOOL lit; uint32_t c;
         if (self.gr) { float db = (i + 0.5f) * step; lit = self.value >= db; c = 0xf2a85a; }
         else {
-            float db = self.lo + (i + 1) * step;
-            lit = self.value >= db - step * 0.5f || (fabsf(_peak - db) < step * 0.5f && _peak > self.lo + step);
-            c = db > -3 ? 0xe0735a : db > -12 ? 0xe9c46a : 0x93b56f;
+            if (desk) { lit = self.value >= kCell[i] - 0.05f || i == peakCell; c = MeterColor(kCell[i]); }
+            else {
+                float db = self.lo + (i + 1) * step;
+                lit = self.value >= db - step * 0.5f || (fabsf(_peak - db) < step * 0.5f && _peak > self.lo + step);
+                c = MeterColor(db);
+            }
         }
         CGFloat pos = 3 + i * (seg + 1.5);
         NSRect s;
@@ -6031,16 +6046,19 @@ static NSString *ChanName(NSString *uid, int c) {
     self.side.frame = NSMakeRect(0, 0, sw, S.height);
     // header
     // The heading and its subtitle take what they need on the left; the controls on the right give way
-    // in turn (meters narrow, then the preset menu), and only then the subtitle is cut with "…".
-    for (MKKnob *k in [NSArray arrayWithObjects:self.outKnob, self.panKnob, self.volKnob, self.micKnob, nil]) [k setFrameSize:NSMakeSize(62, k.frame.size.height)];   // header knobs: as wide as "MIC LEVEL" / "-12.0 dB"
+    // in turn (the preset menu to 150, the meters to 126 where every number still reads, the menu to 120, the
+    // meters further), and only then the subtitle is cut with "…".
+    for (MKKnob *k in [NSArray arrayWithObjects:self.outKnob, self.panKnob, self.volKnob, self.micKnob, nil]) [k setFrameSize:NSMakeSize(56, k.frame.size.height)];   // header knobs: as wide as "MIC LEVEL" / "-12.0 dB"
     CGFloat needL = ceil(MAX(self.heading.attributedStringValue.size.width, self.sub.attributedStringValue.size.width + 2)) + 24;
-    CGFloat fixedR = self.outKnob.frame.size.width + 8 + 18 + 22 + self.bypass.frame.size.width + 20 + 108 + 40 + 44
+    CGFloat fixedR = self.outKnob.frame.size.width + 8 + 14 + 16 + self.bypass.frame.size.width + 20 + 96 + 36 + 40
                    + ((self.target && ![self.target isEqual:@"voice"] && ![self.target isEqual:@"setup"]) ? self.volKnob.frame.size.width + self.micKnob.frame.size.width + self.panKnob.frame.size.width + 24 : 0)
-                   - ([self.target isEqual:@"setup"] ? 108 + 40 + 44 + self.bypass.frame.size.width + 20 + self.outKnob.frame.size.width + 8 : 0);
+                   - ([self.target isEqual:@"setup"] ? 96 + 36 + 40 + self.bypass.frame.size.width + 20 + self.outKnob.frame.size.width + 8 : 0);
     CGFloat room = S.width - 20 - x0 - fixedR;                                   // for both meters, the menu and the text
     CGFloat mw = 150, pw = 210;
-    if (room - 2 * mw - pw < needL) mw = MAX(60, floor((room - pw - needL) / 2));
+    if (room - 2 * mw - pw < needL) pw = MAX(150, room - 2 * mw - needL);
+    if (room - 2 * mw - pw < needL) mw = MAX(126, floor((room - pw - needL) / 2));
     if (room - 2 * mw - pw < needL) pw = MAX(120, room - 2 * mw - needL);
+    if (room - 2 * mw - pw < needL) mw = MAX(60, floor((room - pw - needL) / 2));
     CGFloat leftW = room - 2 * mw - pw - 16;
     {                                                                    // a long app name: the heading steps down from 22 to 16 pt before it is cut
         CGFloat avail = MAX(120, leftW + 12) - 6, fs = 22;
@@ -6061,17 +6079,17 @@ static NSString *ChanName(NSString *uid, int c) {
         [self.volKnob setFrameOrigin:NSMakePoint(rx - self.volKnob.frame.size.width, 12)]; rx -= self.volKnob.frame.size.width + 8;
         [self.micKnob setFrameOrigin:NSMakePoint(rx - self.micKnob.frame.size.width, 12)]; rx -= self.micKnob.frame.size.width + 8;
     }
-    self.outMeter.frame = NSMakeRect(rx - mw, 58, mw, 21); self.outLabel.frame = NSMakeRect(rx - mw, 40, mw, 14); rx -= mw + 18;   // 11 pt of LEDs + the scale
-    self.inMeter.frame = NSMakeRect(rx - mw, 58, mw, 21); self.inLabel.frame = NSMakeRect(rx - mw, 40, mw, 14); rx -= mw + 22;
+    self.outMeter.frame = NSMakeRect(rx - mw, 58, mw, 25); self.outLabel.frame = NSMakeRect(rx - mw, 40, mw, 14); rx -= mw + 14;   // 11 pt of LEDs + the scale
+    self.inMeter.frame = NSMakeRect(rx - mw, 58, mw, 25); self.inLabel.frame = NSMakeRect(rx - mw, 40, mw, 14); rx -= mw + 16;
     [self showReadouts];
     [self.bypass setFrameOrigin:NSMakePoint(rx - self.bypass.frame.size.width, 50)]; rx -= self.bypass.frame.size.width + 20;
     BOOL appPage = self.target && ![self.target isEqual:@"voice"] && ![self.target isEqual:@"setup"];
     self.toMic.hidden = !appPage;
     self.muteLed.hidden = self.volKnob.hidden = !appPage;
 
-    self.reset.frame = NSMakeRect(rx - 100, 44, 100, 30); rx -= 108;
-    self.redoBtn.frame = NSMakeRect(rx - 36, 44, 36, 30); rx -= 40;
-    self.undoBtn.frame = NSMakeRect(rx - 36, 44, 36, 30); rx -= 44;
+    self.reset.frame = NSMakeRect(rx - 88, 44, 88, 30); rx -= 96;
+    self.redoBtn.frame = NSMakeRect(rx - 32, 44, 32, 30); rx -= 36;
+    self.undoBtn.frame = NSMakeRect(rx - 32, 44, 32, 30); rx -= 40;
     self.preset.frame = NSMakeRect(rx - pw, 45, pw, 28);
     BOOL setup = [self.target isEqual:@"setup"];
     if (self.setupView) {
