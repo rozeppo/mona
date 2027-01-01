@@ -14,6 +14,7 @@ NSString *mona_update_current(void);               // this build's version, e.g.
 MonaUpdateState mona_update_state(void);
 NSString *mona_update_latest(void);                // the latest release's version, once checked
 NSString *mona_update_error(void);                 // why it failed, in the user's language
+NSString *mona_update_notes(void);                 // the latest release's "what's new" points in the user's language, one per line; nil if none
 double mona_update_progress(void);                 // 0..1 while downloading
 void mona_update_check(void);                      // ask GitHub (async)
 void mona_update_install(void);                    // download, verify, install (macOS asks for the password)

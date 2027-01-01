@@ -16,6 +16,9 @@
 #include "voicefx.h"
 
 #define CHAIN_BANDS 24
+// The built-in stages, in their default order. ord.N in chains.conf says which stage runs N-th; a plugin's pos
+// says how many stages run before it (CHAIN_STAGES = after all of them, where plugins always used to be).
+enum { ST_GATE, ST_PITCH, ST_CUT, ST_EQ, ST_DS, ST_COMP, ST_TUBE, ST_LOFI, ST_CHO, ST_DLY, ST_REV, CHAIN_STAGES };
 #define CH_SEC 12                      // biquad sections per EQ band at most (a 144 dB/oct cut)
 // Band shapes; the first three keep their old numbers so older chains.conf files read the same.
 enum { EQ_BELL, EQ_LOWSHELF, EQ_HIGHSHELF, EQ_LOWCUT, EQ_HIGHCUT, EQ_NOTCH, EQ_BANDPASS, EQ_TILT, EQ_FLATTILT, EQ_TYPES };
@@ -48,6 +51,7 @@ typedef struct {
     float dly_on, dly_ms, dly_fb, dly_tone, dly_mix;             // ms, 0..0.95, Hz (low-pass on the repeats), 0..1
     float rev_on, rev_size, rev_damp, rev_pre, rev_mix;          // 0..1, 0..1, ms, 0..1
     float out_db, out_inv, out_pan, out_panms;    // output level, phase invert 0/1, balance -1..1 (stereo); panms 1: pan is mid / side (- more mid, + more side), as in Pro-Q 3
+    float ord[CHAIN_STAGES];                      // processing order: the stage (ST_*) at each place
     float vol, mute;                              // app on the Mac's output: 0..2 (1 = as the app plays), mute 0/1; not part of the chain
 } chain_params;
 
@@ -89,6 +93,9 @@ static const chain_key kChainKeys[] = {
     CK("reverb.on", rev_on, 0, 1, 0), CK("reverb.size", rev_size, 0, 1, 0.6f), CK("reverb.damp", rev_damp, 0, 1, 0.4f),
     CK("reverb.pre", rev_pre, 0, 200, 20), CK("reverb.mix", rev_mix, 0, 1, 0.2f),
     CK("out.db", out_db, -24, 24, 0), CK("out.inv", out_inv, 0, 1, 0), CK("out.pan", out_pan, -1, 1, 0), CK("out.panms", out_panms, 0, 1, 0),
+#define ORD(n) CK("ord." #n, ord[n], 0, CHAIN_STAGES - 1, n)
+    ORD(0), ORD(1), ORD(2), ORD(3), ORD(4), ORD(5), ORD(6), ORD(7), ORD(8), ORD(9), ORD(10),
+#undef ORD
     CK("vol", vol, 0, 2, 1), CK("mute", mute, 0, 1, 0),
 };
 #undef CK
@@ -124,10 +131,10 @@ static inline bool chain_active(const chain_params *p) {
 // ---------------------------------------------------------------- file: [voice] / [app <bundle>]
 
 #define CHAIN_MAX 32
-#define CHAIN_PLUGS 8
+#define CHAIN_PLUGS 10
 // An Audio Unit effect after the built-in chain. id names its saved state file
 // (~/.config/mona/plugins/<id>.plist); type/sub/manu are the component's four-char codes.
-typedef struct { uint32_t id, type, sub, manu; int on; } chain_plug;
+typedef struct { uint32_t id, type, sub, manu; int on, pos; } chain_plug;   // pos: built-in stages before it (CHAIN_STAGES = after all)
 typedef struct { char name[256]; chain_params p; chain_plug plug[CHAIN_PLUGS]; int nplug; } chain_entry;   // name "voice" or the bundle id
 typedef struct { chain_entry e[CHAIN_MAX]; int n; } chain_file;
 
@@ -176,8 +183,9 @@ static inline void chain_parse(chain_file *f, const char *text) {
         for (char *t = k + strlen(k); t > k && (t[-1] == ' ' || t[-1] == '\t'); ) *--t = 0;
         if (!strcmp(k, "plugin")) {
             unsigned id, ty, su, ma; int on = 1;
-            if (cur->nplug < CHAIN_PLUGS && sscanf(v, " %x %x %x %x %d", &id, &ty, &su, &ma, &on) >= 4)
-                cur->plug[cur->nplug++] = (chain_plug){id, ty, su, ma, on};
+            int pos = CHAIN_STAGES;
+            if (cur->nplug < CHAIN_PLUGS && sscanf(v, " %x %x %x %x %d %d", &id, &ty, &su, &ma, &on, &pos) >= 4)
+                cur->plug[cur->nplug++] = (chain_plug){id, ty, su, ma, on, pos < 0 ? 0 : pos > CHAIN_STAGES ? CHAIN_STAGES : pos};
             continue;
         }
         chain_set(&cur->p, k, (float)atof(v));
@@ -196,7 +204,7 @@ static inline size_t chain_write(const chain_file *f, char *out, size_t cap) {
             if (v != kChainKeys[k].def) n += (size_t)snprintf(out + n, cap - n, "%s = %g\n", kChainKeys[k].key, v);
         }
         for (int k = 0; k < e->nplug && n < cap; k++)
-            n += (size_t)snprintf(out + n, cap - n, "plugin = %08x %08x %08x %08x %d\n", e->plug[k].id, e->plug[k].type, e->plug[k].sub, e->plug[k].manu, e->plug[k].on);
+            n += (size_t)snprintf(out + n, cap - n, "plugin = %08x %08x %08x %08x %d %d\n", e->plug[k].id, e->plug[k].type, e->plug[k].sub, e->plug[k].manu, e->plug[k].on, e->plug[k].pos);
     }
     return n < cap ? n : cap - 1;
 }
@@ -397,7 +405,18 @@ typedef struct {                       // designed from chain_params for one sam
     float dLen, dFb, dTone, dMix;              // delay: samples, feedback, one-pole coef, wet
     float rFb, rDamp, rMix; uint32_t rPre;     // reverb
     float out;
+    int8_t ord[CHAIN_STAGES];          // processing order (a valid permutation; the default when the file's is not)
 } chain_coefs;
+// The order of p as a permutation of the stages, or the default order.
+static inline void chain_order_of(const chain_params *p, int8_t ord[CHAIN_STAGES]) {
+    bool seen[CHAIN_STAGES] = {false}, ok = true;
+    for (int i = 0; i < CHAIN_STAGES; i++) {
+        int st = (int)lroundf(p->ord[i]);
+        if (st < 0 || st >= CHAIN_STAGES || seen[st]) { ok = false; break; }
+        seen[st] = true; ord[i] = (int8_t)st;
+    }
+    if (!ok) for (int i = 0; i < CHAIN_STAGES; i++) ord[i] = (int8_t)i;
+}
 
 // Delay memory of one channel; sizes for the rate given to chain_reset.
 #define CH_PITCH_LEN   16384           // power of two, > 60 ms at 192 kHz
@@ -427,6 +446,7 @@ typedef struct {                       // per channel
 
 static inline void chain_design(chain_coefs *c, const chain_params *p, double rate) {
     memset(c, 0, sizeof *c);
+    chain_order_of(p, c->ord);
     c->active = chain_active(p);
     if (!c->active) { c->out = 1; return; }
     c->gate = p->gate_on > 0.5f;
@@ -560,12 +580,15 @@ static inline float chain_pitch(const chain_coefs *c, chain_state *s, float x) {
     return y;
 }
 
-static inline float chain_time_fx(const chain_coefs *c, chain_state *s, float x) {
+static inline float chain_lofi(const chain_coefs *c, chain_state *s, float x) {
     if (c->lofi) {                                  // sample-and-hold + bit reduction
         s->lPhase += c->lStep;
         if (s->lPhase >= 1 || !s->was[4]) { s->lPhase -= floorf(s->lPhase); s->lHold = x; s->was[4] = true; }
         x = roundf(s->lHold * c->lQ) / c->lQ;
     } else s->was[4] = false;
+    return x;
+}
+static inline float chain_cho(const chain_coefs *c, chain_state *s, float x) {
     if (c->cho) {                                   // one modulated tap, optional feedback (flanger)
         const uint32_t mask = CH_CHORUS_LEN - 1;
         if (!s->was[1]) { memset(s->cBuf, 0, CH_CHORUS_LEN * sizeof(float)); s->was[1] = true; }
@@ -575,6 +598,9 @@ static inline float chain_time_fx(const chain_coefs *c, chain_state *s, float x)
         s->cBuf[s->cW & mask] = x + c->cFb * d; s->cW++;
         x = x * (1 - c->cMix) + d * c->cMix;
     } else s->was[1] = false;
+    return x;
+}
+static inline float chain_dly(const chain_coefs *c, chain_state *s, float x) {
     if (c->dly) {                                   // echo with a darkening feedback path
         if (!s->was[2]) { memset(s->dBuf, 0, s->dCap * sizeof(float)); s->dLp = 0; s->dW = 0; s->was[2] = true; }
         float pos = (float)s->dW - c->dLen; if (pos < 0) pos += (float)s->dCap;
@@ -584,6 +610,9 @@ static inline float chain_time_fx(const chain_coefs *c, chain_state *s, float x)
         s->dBuf[s->dW] = x + c->dFb * s->dLp; if (++s->dW == s->dCap) s->dW = 0;
         x = x * (1 - c->dMix) + d * c->dMix;
     } else s->was[2] = false;
+    return x;
+}
+static inline float chain_rev(const chain_coefs *c, chain_state *s, float x) {
     if (c->rev) {                                   // Freeverb: pre-delay, 8 damped combs, 4 allpasses
         if (!s->was[3]) {
             memset(s->rPre, 0, s->rPreCap * sizeof(float)); s->rPreW = 0;
@@ -614,7 +643,7 @@ static inline float chain_time_fx(const chain_coefs *c, chain_state *s, float x)
         }
         x = x * (1 - c->rMix) + out * 3.0f * c->rMix;
     } else s->was[3] = false;
-    return x;
+        return x;
 }
 
 static inline float chain_band_run(const chain_bandf *f, double z[][2], float x) {
@@ -623,7 +652,7 @@ static inline float chain_band_run(const chain_bandf *f, double z[][2], float x)
     if (f->par) y = x + (f->A - 1) * y;
     return y * f->g;
 }
-static inline float chain_pre(const chain_coefs *c, chain_state *s, float x) {
+static inline float chain_gate(const chain_coefs *c, chain_state *s, float x) {
     if (c->gate) {
         float a = fabsf(x);
         s->gEnv = a > s->gEnv ? a : s->gEnv * c->gEnvRel;
@@ -632,7 +661,9 @@ static inline float chain_pre(const chain_coefs *c, chain_state *s, float x) {
         else { s->gGain -= c->gClose; if (s->gGain < 0) s->gGain = 0; }
         x *= s->gGain;
     }
-    if (c->pitch && s->mem) x = chain_pitch(c, s, x); else s->was[0] = false;
+    return x;
+}
+static inline float chain_cuts(const chain_coefs *c, chain_state *s, float x) {
     if (c->hpf) x = chain_band_run(&c->hp, s->hp, x);
     if (c->lpf) x = chain_band_run(&c->lp, s->lp, x);
     return x;
@@ -657,14 +688,16 @@ static inline float chain_eq_band(const chain_coefs *c, chain_state *s, int b, f
     }
     return chain_band_run(&s->bLive[b], s->band[b], x);
 }
-static inline float chain_post(const chain_coefs *c, chain_state *s, float x, float eqIn) {
-    if (c->solo) x = chain_bq(&c->sc[c->solo - 1], s->solo, eqIn) * c->soloGain;   // only that band
+static inline float chain_deess(const chain_coefs *c, chain_state *s, float x) {
+    s->dsGrDb = 0;
     if (c->ds) {
         float v = fabsf(chain_bq(&c->sib, s->sib, x));
         s->dsEnv += (v > s->dsEnv ? c->dsAtt : c->dsRel) * (v - s->dsEnv);
-        s->dsGrDb = 0;
         if (s->dsEnv > c->dsThr) { float g = sqrtf(c->dsThr / s->dsEnv); if (g < 0.316f) g = 0.316f; x *= g; s->dsGrDb = -20.0f * log10f(g); }
     }
+    return x;
+}
+static inline float chain_comp(const chain_coefs *c, chain_state *s, float x) {
     s->lastGrDb = 0;
     if (c->comp) {
         float a = fabsf(x);
@@ -675,49 +708,79 @@ static inline float chain_post(const chain_coefs *c, chain_state *s, float x, fl
         s->lastGrDb = gr;
         x *= c->cMakeup * powf(10.0f, -gr / 20.0f);
     }
-    if (c->tube) x = tube_run_p(&s->tube, &c->tp, x);
-    if (s->mem) x = chain_time_fx(c, s, x);
-    return x * c->out;
+    return x;
 }
-// One channel. A band placed on Left or Right skips the other side; Mid and Side need chain_run2.
-static inline float chain_run(const chain_coefs *c, chain_state *s, float x) {
-    if (!c->active) return x;
-    x = chain_pre(c, s, x);
+// One stage other than the EQ, on one channel.
+static inline float chain_stage(const chain_coefs *c, chain_state *s, int st, float x) {
+    switch (st) {
+    case ST_GATE:  return chain_gate(c, s, x);
+    case ST_PITCH: if (c->pitch && s->mem) return chain_pitch(c, s, x); s->was[0] = false; return x;
+    case ST_CUT:   return chain_cuts(c, s, x);
+    case ST_DS:    return chain_deess(c, s, x);
+    case ST_COMP:  return chain_comp(c, s, x);
+    case ST_TUBE:  return c->tube ? tube_run_p(&s->tube, &c->tp, x) : x;
+    case ST_LOFI:  return s->mem ? chain_lofi(c, s, x) : x;
+    case ST_CHO:   return s->mem ? chain_cho(c, s, x) : x;
+    case ST_DLY:   return s->mem ? chain_dly(c, s, x) : x;
+    case ST_REV:   return s->mem ? chain_rev(c, s, x) : x;
+    }
+    return x;
+}
+// The EQ stage on one channel (mono: a band on Left / Right skips the other side, Side is silence); the solo band
+// replaces the result while it is held.
+static inline float chain_eq1(const chain_coefs *c, chain_state *s, float x) {
     float eqIn = x;
     bool redesign = (s->bTick++ & 15) == 0;
     for (int b = 0; b < CHAIN_BANDS; b++) {
         if (!c->eq[b]) { s->bDyn[b] = 0; continue; }
         int pl = c->bPlace[b];
-        if ((pl == EQ_LEFT && s->side == 1) || (pl == EQ_RIGHT && s->side == 0) || pl == EQ_SIDE) continue;   // mono: side is silence
+        if ((pl == EQ_LEFT && s->side == 1) || (pl == EQ_RIGHT && s->side == 0) || pl == EQ_SIDE) continue;
         x = chain_eq_band(c, s, b, x, redesign);
     }
-    return chain_post(c, s, x, eqIn);
+    if (c->solo) x = chain_bq(&c->sc[c->solo - 1], s->solo, eqIn) * c->soloGain;
+    return x;
 }
-// A stereo pair: per-band left / right / mid / side placement, then the balance.
-static inline void chain_run2(const chain_coefs *c, chain_state *sl, chain_state *sr, float *l, float *r) {
+// Places from .. to-1 of the order on one channel; the output level comes after the last place.
+static inline float chain_run_range(const chain_coefs *c, chain_state *s, float x, int from, int to) {
+    if (!c->active) return x;
+    for (int i = from; i < to; i++) x = c->ord[i] == ST_EQ ? chain_eq1(c, s, x) : chain_stage(c, s, c->ord[i], x);
+    return to == CHAIN_STAGES ? x * c->out : x;
+}
+static inline float chain_run(const chain_coefs *c, chain_state *s, float x) { return chain_run_range(c, s, x, 0, CHAIN_STAGES); }
+// A stereo pair over places from .. to-1: per-band left / right / mid / side placement, then (after the last place) the balance.
+static inline void chain_run2_range(const chain_coefs *c, chain_state *sl, chain_state *sr, float *l, float *r, int from, int to) {
     if (!c->active) return;
-    if (!c->ms) { *l = chain_run(c, sl, *l); *r = chain_run(c, sr, *r); }
+    if (!c->ms) { *l = chain_run_range(c, sl, *l, from, to); *r = chain_run_range(c, sr, *r, from, to); }
     else {
-        float L = chain_pre(c, sl, *l), Rr = chain_pre(c, sr, *r), inL = L, inR = Rr;
-        bool rdL = (sl->bTick++ & 15) == 0, rdR = (sr->bTick++ & 15) == 0;
-        for (int b = 0; b < CHAIN_BANDS; b++) {
-            if (!c->eq[b]) { sl->bDyn[b] = sr->bDyn[b] = 0; continue; }
-            switch (c->bPlace[b]) {
-            case EQ_LEFT:  L = chain_eq_band(c, sl, b, L, rdL); break;
-            case EQ_RIGHT: Rr = chain_eq_band(c, sr, b, Rr, rdR); break;
-            case EQ_MID:  { float m = (L + Rr) * 0.5f, d = (L - Rr) * 0.5f; m = chain_eq_band(c, sl, b, m, rdL); L = m + d; Rr = m - d; break; }
-            case EQ_SIDE: { float m = (L + Rr) * 0.5f, d = (L - Rr) * 0.5f; d = chain_eq_band(c, sr, b, d, rdR); L = m + d; Rr = m - d; break; }
-            default: L = chain_eq_band(c, sl, b, L, rdL); Rr = chain_eq_band(c, sr, b, Rr, rdR);
+        float L = *l, Rr = *r;
+        for (int i = from; i < to; i++) {
+            int st = c->ord[i];
+            if (st != ST_EQ) { L = chain_stage(c, sl, st, L); Rr = chain_stage(c, sr, st, Rr); continue; }
+            float inL = L, inR = Rr;
+            bool rdL = (sl->bTick++ & 15) == 0, rdR = (sr->bTick++ & 15) == 0;
+            for (int b = 0; b < CHAIN_BANDS; b++) {
+                if (!c->eq[b]) { sl->bDyn[b] = sr->bDyn[b] = 0; continue; }
+                switch (c->bPlace[b]) {
+                case EQ_LEFT:  L = chain_eq_band(c, sl, b, L, rdL); break;
+                case EQ_RIGHT: Rr = chain_eq_band(c, sr, b, Rr, rdR); break;
+                case EQ_MID:  { float m = (L + Rr) * 0.5f, d = (L - Rr) * 0.5f; m = chain_eq_band(c, sl, b, m, rdL); L = m + d; Rr = m - d; break; }
+                case EQ_SIDE: { float m = (L + Rr) * 0.5f, d = (L - Rr) * 0.5f; d = chain_eq_band(c, sr, b, d, rdR); L = m + d; Rr = m - d; break; }
+                default: L = chain_eq_band(c, sl, b, L, rdL); Rr = chain_eq_band(c, sr, b, Rr, rdR);
+                }
             }
+            if (c->solo) { L = chain_bq(&c->sc[c->solo - 1], sl->solo, inL) * c->soloGain; Rr = chain_bq(&c->sc[c->solo - 1], sr->solo, inR) * c->soloGain; }
         }
-        *l = chain_post(c, sl, L, inL); *r = chain_post(c, sr, Rr, inR);
+        if (to == CHAIN_STAGES) { L *= c->out; Rr *= c->out; }
+        *l = L; *r = Rr;
     }
+    if (to != CHAIN_STAGES) return;
     if (c->panMS && c->pan != 0) {                                      // mid / side balance: + takes the mid down (wider), - the side (narrower)
         float m = (*l + *r) * 0.5f, d = (*l - *r) * 0.5f;
         if (c->pan > 0) m *= 1 - c->pan; else d *= 1 + c->pan;
         *l = m + d; *r = m - d;
     } else if (c->pan > 0) *l *= 1 - c->pan; else if (c->pan < 0) *r *= 1 + c->pan;
 }
+static inline void chain_run2(const chain_coefs *c, chain_state *sl, chain_state *sr, float *l, float *r) { chain_run2_range(c, sl, sr, l, r, 0, CHAIN_STAGES); }
 
 // ---------------------------------------------------------------- presets (menu)
 

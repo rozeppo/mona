@@ -17,6 +17,7 @@ typedef struct {
     AudioUnit u;
     uint32_t id; int idx;           // plugin id, index in the chain entry
     _Atomic int on;
+    _Atomic int pos;                 // built-in stages before it (chain_plug.pos); changes in place, like on
     int ch;                          // channels the unit runs with
     float *in[2], *out[2];
     AudioBufferList *abl;
@@ -118,7 +119,7 @@ void ph_update(ph_holder *h, const chain_entry *e, double rate, int nch) {
     uint64_t sig = (e && e->nplug) ? chain_plug_sig(e) ^ ((uint64_t)rate << 8) ^ (uint64_t)nch : 0;
     ph_chain *c = atomic_load(&h->cur);
     if (sig == h->sig) {                                  // same plugins: only the switches may have changed
-        if (c) for (int i = 0; i < c->n; i++) atomic_store(&c->units[i]->on, e->plug[c->units[i]->idx].on);
+        if (c) for (int i = 0; i < c->n; i++) { atomic_store(&c->units[i]->on, e->plug[c->units[i]->idx].on); atomic_store(&c->units[i]->pos, e->plug[c->units[i]->idx].pos); }
         return;
     }
     h->sig = sig;
@@ -128,7 +129,7 @@ void ph_update(ph_holder *h, const chain_entry *e, double rate, int nch) {
         nc = calloc(1, sizeof *nc);
         for (int i = 0; i < e->nplug; i++) {
             ph_unit *pu = unit_new(&e->plug[i], i, rate, nch);
-            if (pu) nc->units[nc->n++] = pu;
+            if (pu) { atomic_store(&pu->pos, e->plug[i].pos); nc->units[nc->n++] = pu; }
         }
         logf_ext("plugins for %s: %d of %d loaded (%d ch @ %.0f Hz)", e->name, nc->n, e->nplug, nch, rate);
     } else unreg(h);
@@ -142,14 +143,14 @@ void ph_release(ph_holder *h) {
     retire(c);
 }
 
-void ph_process(ph_holder *h, float *const *io, int nch, uint32_t n) {
-    ph_chain *c = atomic_load_explicit(&h->cur, memory_order_acquire);
-    if (!c || !c->n) return;
+// The plugins at one place of the chain (pos < 0: all of them), in their order, in place.
+static void process_at(ph_chain *c, float *const *io, int nch, uint32_t n, int at) {
     for (uint32_t off = 0; off < n; off += PH_MAXF) {
         uint32_t m = n - off < PH_MAXF ? n - off : PH_MAXF;
         for (int k = 0; k < c->n; k++) {
             ph_unit *pu = c->units[k];
             if (!atomic_load_explicit(&pu->on, memory_order_relaxed)) continue;
+            if (at >= 0 && atomic_load_explicit(&pu->pos, memory_order_relaxed) != at) continue;
             memcpy(pu->in[0], io[0] + off, m * sizeof(float));
             memcpy(pu->in[1], io[nch > 1 ? 1 : 0] + off, m * sizeof(float));
             pu->abl->mNumberBuffers = (UInt32)pu->ch;
@@ -172,6 +173,41 @@ void ph_process(ph_holder *h, float *const *io, int nch, uint32_t n) {
                 memcpy(io[1] + off, R, m * sizeof(float));
             }
         }
+    }
+}
+
+void ph_process(ph_holder *h, float *const *io, int nch, uint32_t n) {
+    ph_chain *c = atomic_load_explicit(&h->cur, memory_order_acquire);
+    if (c && c->n) process_at(c, io, nch, n, -1);
+}
+
+// The built-in chain and the plugins in one order: the places between plugins run sample by sample, each
+// plugin on the whole block where it stands. With no plugins this is the chain alone.
+static uint32_t places_used(ph_chain *c) {                 // bit k: some plugin that is on stands at place k
+    uint32_t m = 0;
+    for (int k = 0; c && k < c->n; k++) if (atomic_load_explicit(&c->units[k]->on, memory_order_relaxed)) m |= 1u << atomic_load_explicit(&c->units[k]->pos, memory_order_relaxed);
+    return m;
+}
+void ph_chain_mono(ph_holder *h, const chain_coefs *cc, chain_state *s, float *x, uint32_t n) {
+    ph_chain *c = atomic_load_explicit(&h->cur, memory_order_acquire);
+    uint32_t used = c && c->n ? places_used(c) : 0;
+    int from = 0;
+    for (int at = 0; at <= CHAIN_STAGES; at++) {
+        if (at < CHAIN_STAGES && !(used & (1u << at))) continue;
+        if (at > from) for (uint32_t i = 0; i < n; i++) x[i] = chain_run_range(cc, s, x[i], from, at);
+        from = at;
+        if (used & (1u << at)) { float *io[1] = {x}; process_at(c, io, 1, n, at); }
+    }
+}
+void ph_chain_stereo(ph_holder *h, const chain_coefs *cc, chain_state *sl, chain_state *sr, float *l, float *r, uint32_t n) {
+    ph_chain *c = atomic_load_explicit(&h->cur, memory_order_acquire);
+    uint32_t used = c && c->n ? places_used(c) : 0;
+    int from = 0;
+    for (int at = 0; at <= CHAIN_STAGES; at++) {
+        if (at < CHAIN_STAGES && !(used & (1u << at))) continue;
+        if (at > from || at == CHAIN_STAGES) for (uint32_t i = 0; i < n; i++) chain_run2_range(cc, sl, sr, &l[i], &r[i], from, at);
+        from = at;
+        if (used & (1u << at)) { float *io[2] = {l, r}; process_at(c, io, 2, n, at); }
     }
 }
 

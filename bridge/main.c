@@ -255,9 +255,9 @@ static OSStatus src_proc(AudioObjectID dev, const AudioTimeStamp *now, const Aud
             float ax = fabsf(x); if (ax > peak) peak = ax;
             x *= ig; ims += x * x;
             pre[i] = x;
-            tmp[i] = chain_run(vc, &gB.vst, x);        // gate, pitch, EQ, de-esser, compressor, tube, effects
+            tmp[i] = x;
         }
-        { float *io[1] = {tmp}; ph_process(&gVPlug, io, 1, n); }   // the user's plugins
+        ph_chain_mono(&gVPlug, vc, &gB.vst, tmp, n);   // gate, pitch, EQ, de-esser, compressor, tube, effects and the user's plugins, in the user's order
         for (UInt32 i = 0; i < n; i++) {
             tmp[i] = cm_shape(&gB.shaper, tmp[i]);      // limiter
             float ay = fabsf(tmp[i]); if (ay > opk) opk = ay; oms += tmp[i] * tmp[i];

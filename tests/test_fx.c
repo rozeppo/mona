@@ -322,6 +322,28 @@ int main(void) {
         double ll = chain_gain_db(&p, 30, 0.1), lh = chain_gain_db(&p, 5000, 0.1);
         CHECK(fabs(ll + 9) < 0.5 && fabs(lh) < 0.3, "natural low shelf: %.1f dB low, %.2f dB high", ll, lh);
     }
+    {   // processing order: the stages run in ord[], a bad order falls back to the default
+        chain_params p; chain_defaults(&p); p.tube_model = 2; p.tube_drive = 12; p.lofi_on = 1; p.lofi_bits = 4;
+        chain_params pt = p, pl = p; pt.lofi_on = 0; pl.tube_model = 0;              // each stage alone
+        chain_coefs c, ct, cl; chain_design(&ct, &pt, 48000); chain_design(&cl, &pl, 48000);
+        chain_state s = {0}, st = {0}, sl = {0}; chain_reset(&st, 48000); chain_reset(&sl, 48000);
+        int8_t ord[CHAIN_STAGES]; for (int i = 0; i < CHAIN_STAGES; i++) ord[i] = (int8_t)i;
+        ord[ST_TUBE] = ST_LOFI; ord[ST_LOFI] = ST_TUBE;                             // lo-fi before tube
+        for (int i = 0; i < CHAIN_STAGES; i++) p.ord[i] = ord[i];
+        chain_design(&c, &p, 48000); chain_reset(&s, 48000);
+        double dmax = 0, ddef = 0; chain_params pd = p; for (int i = 0; i < CHAIN_STAGES; i++) pd.ord[i] = i;
+        chain_coefs cd; chain_design(&cd, &pd, 48000); chain_state sd = {0}; chain_reset(&sd, 48000);
+        for (int i = 0; i < 4800; i++) {
+            float x = 0.6f * sinf(i * 0.02f);
+            float y = chain_run(&c, &s, x), m = chain_run(&ct, &st, chain_run(&cl, &sl, x)), yd = chain_run(&cd, &sd, x);
+            dmax = fmax(dmax, fabs((double)y - m)); ddef = fmax(ddef, fabs((double)y - yd));
+        }
+        CHECK(dmax < 1e-6 && ddef > 1e-3, "order: lo-fi moved before the tube runs first (%.2g from lo-fi then tube, %.3f from the default order)", dmax, ddef);
+        p.ord[0] = p.ord[1] = 3; chain_design(&c, &p, 48000);
+        int def = 1; for (int i = 0; i < CHAIN_STAGES; i++) if (c.ord[i] != i) def = 0;
+        CHECK(def, "order: a broken order in the file falls back to the default");
+        chain_free(&s); chain_free(&st); chain_free(&sl); chain_free(&sd);
+    }
     printf(fails ? "\n%d fx check(s) FAILED\n" : "\nall fx checks passed\n", fails);
     return fails ? 1 : 0;
 }

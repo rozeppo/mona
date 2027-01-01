@@ -66,6 +66,31 @@ static NSSize Text(NSString *t, NSPoint p, NSFont *f, NSColor *c, int align, CGF
     [t drawAtPoint:p withAttributes:a];
     return s;
 }
+// Text whose capitals are centred on the line y = mid (flipped views): the line box has the descenders' room under
+// the letters, so "box middle = mid" put every label a point high. Returns the size like Text.
+static CGFloat CapTop(NSFont *f, CGFloat mid) { return mid - f.ascender + f.capHeight / 2; }
+static NSSize TextMid(NSString *t, CGFloat x, CGFloat mid, NSFont *f, NSColor *c, int align, CGFloat kern) {
+    return Text(t, NSMakePoint(x, CapTop(f, mid)), f, c, align, kern);
+}
+// A × drawn as two strokes, centred on (x, y): a font's "×" sits on its math axis, not in the middle.
+static void Cross(CGFloat x, CGFloat y, CGFloat r, CGFloat w, NSColor *c) {
+    NSBezierPath *p = [NSBezierPath bezierPath];
+    [p moveToPoint:NSMakePoint(x - r, y - r)]; [p lineToPoint:NSMakePoint(x + r, y + r)];
+    [p moveToPoint:NSMakePoint(x - r, y + r)]; [p lineToPoint:NSMakePoint(x + r, y - r)];
+    p.lineWidth = w; p.lineCapStyle = NSLineCapStyleRound; [c setStroke]; [p stroke];
+}
+// A ▾ drawn as a small filled triangle, centred on (x, y).
+static void DownMark(CGFloat x, CGFloat y, CGFloat w, NSColor *c) {
+    NSBezierPath *p = [NSBezierPath bezierPath]; CGFloat h = w * 0.6;
+    [p moveToPoint:NSMakePoint(x - w / 2, y - h / 2)]; [p lineToPoint:NSMakePoint(x + w / 2, y - h / 2)]; [p lineToPoint:NSMakePoint(x, y + h / 2)]; [p closePath];
+    [c setFill]; [p fill];
+}
+// A › drawn as a stroke, centred on (x, y).
+static void Chevron(CGFloat x, CGFloat y, CGFloat r, CGFloat w, NSColor *c) {
+    NSBezierPath *p = [NSBezierPath bezierPath];
+    [p moveToPoint:NSMakePoint(x - r / 2, y - r)]; [p lineToPoint:NSMakePoint(x + r / 2, y)]; [p lineToPoint:NSMakePoint(x - r / 2, y + r)];
+    p.lineWidth = w; p.lineCapStyle = NSLineCapStyleRound; p.lineJoinStyle = NSLineJoinStyleRound; [c setStroke]; [p stroke];
+}
 static uint32_t Hex(NSColor *c) {
     NSColor *r = [c colorUsingColorSpace:NSColorSpace.sRGBColorSpace];
     return ((uint32_t)lround(r.redComponent * 255) << 16) | ((uint32_t)lround(r.greenComponent * 255) << 8) | (uint32_t)lround(r.blueComponent * 255);
@@ -451,16 +476,25 @@ static NSImage *KnobBody(CGFloat d) {
                 CGContextStrokePath(g);
             }
         }
-        if (!isnan(self.live)) {                                         // live level: an arc along the scale, warm past the set value
-            CGFloat rr = R + 2.5 + (self.dia >= 50 ? 7 : 4.5) + 2.2;
+        if (!isnan(self.live)) {                                         // live level: a ring of small LEDs along the scale, as on hardware
+            CGFloat rr = R + 2.5 + (self.dia >= 50 ? 7 : 4.5) + 3.2, d = self.dia >= 50 ? 3.2 : 2.6;
             float lf2 = FracOf(k, self.unit, fminf(fmaxf(self.live, k->min), k->max));
-            float tf = fminf(lf2, f);
-            CGContextSetLineCap(g, kCGLineCapRound); CGContextSetLineWidth(g, 2);
-            CGContextSetStrokeColorWithColor(g, RGB(0x5aa7ff, self.dim ? 0.4 : 0.9).CGColor);
-            CGContextAddArc(g, c.x, c.y, rr, 225 * M_PI / 180, (225 - 270 * tf) * M_PI / 180, 1); CGContextStrokePath(g);
-            if (lf2 > f + 0.005f) {
-                CGContextSetStrokeColorWithColor(g, RGB(0xffa64d, self.dim ? 0.4 : 1).CGColor);
-                CGContextAddArc(g, c.x, c.y, rr, (225 - 270 * f) * M_PI / 180, (225 - 270 * lf2) * M_PI / 180, 1); CGContextStrokePath(g);
+            int n = self.dia >= 50 ? 25 : 19;
+            for (int i = 0; i < n; i++) {
+                float tf = i / (float)(n - 1); double a = (225 - 270 * tf) * M_PI / 180;
+                NSRect led = NSMakeRect(c.x + rr * cos(a) - d / 2, c.y + rr * sin(a) - d / 2, d, d);
+                BOOL lit = lf2 > 0.001f && tf <= lf2 + 0.5f / (n - 1), past = tf > f + 0.001f;   // past the set value: warm
+                uint32_t col = past ? 0xffa64d : 0x8fd16a;
+                NSBezierPath *p = [NSBezierPath bezierPathWithOvalInRect:led];
+                if (lit && !self.dim) {
+                    CGContextSaveGState(g); CGContextSetShadowWithColor(g, CGSizeZero, 3, RGB(col, 0.9).CGColor);
+                    [RGB(col, 1) setFill]; [p fill]; CGContextRestoreGState(g);
+                    [[RGB(col, 1) blendedColorWithFraction:0.6 ofColor:NSColor.whiteColor] setFill];
+                    [[NSBezierPath bezierPathWithOvalInRect:NSInsetRect(led, d * 0.3, d * 0.3)] fill];   // hot centre
+                } else {
+                    [[RGB(col, 1) blendedColorWithFraction:lit ? 0.6 : 0.85 ofColor:NSColor.blackColor] setFill]; [p fill];   // dark lens
+                    [RGB(0xffffff, 0.06) setStroke]; p.lineWidth = 0.4; [p stroke];
+                }
             }
         }
         CGFloat rl = R + (self.dia >= 50 ? 10 : 8);                      // end values
@@ -635,6 +669,7 @@ static NSString *OffText(void) { return @"OFF"; }
 @property BOOL vertical, gr;        // gr: gain reduction, lights from the 0 dB end
 @property float lo, hi;             // level: dBFS range; gr: 0..hi dB
 @property (nonatomic) float value;  // dB
+@property BOOL scale;               // a printed dB scale under the LEDs, as on a mixing desk (the bottom 10 pt of the view)
 @end
 @implementation MKMeter { float _peak; double _peakT, _lt; }
 - (instancetype)initWithFrame:(NSRect)f { if ((self = [super initWithFrame:f])) { _lo = -60; _hi = 3; _value = -120; _peak = -120; } return self; }
@@ -650,6 +685,24 @@ static NSString *OffText(void) { return @"OFF"; }
 - (void)drawRect:(NSRect)r {
     (void)r;
     NSRect b = self.bounds;
+    if (self.scale && !self.vertical) {                      // printed scale: ticks and numbers under the LED row (y up: LEDs on top)
+        CGFloat sh = 10; NSRect leds = NSMakeRect(0, sh, b.size.width, b.size.height - sh);
+        NSFont *sf = FM(6.5, NSFontWeightMedium);
+        CGFloat len = leds.size.width - 6; float span = self.hi - self.lo;
+        for (NSNumber *n in @[@-48, @-36, @-24, @-18, @-12, @-6, @-3, @0]) {
+            float db = n.floatValue; if (db < self.lo || db > self.hi) continue;
+            CGFloat x = round(3 + (db - self.lo) / span * len) + 0.5;
+            BOOL hot = db >= -3;
+            [RGB(hot ? 0xe0735a : 0xc9c2b2, hot ? 0.6 : 0.35) setFill]; NSRectFill(NSMakeRect(x - 0.5, sh - 3, 1, 2.5));
+            if (db == -3 || db == -18) continue;                // tick only: the numbers would touch
+            NSString *t = [NSString stringWithFormat:@"%d", (int)-db];
+            NSDictionary *at = @{NSFontAttributeName: sf, NSForegroundColorAttributeName: RGB(hot ? 0xe0735a : 0xc9c2b2, hot ? 0.75 : 0.5)};
+            NSSize ts = [t sizeWithAttributes:at];
+            [t drawAtPoint:NSMakePoint(MIN(MAX(x - ts.width / 2, 0), b.size.width - ts.width), sh - 3 - ts.height + 1) withAttributes:at];
+        }
+        CGContextTranslateCTM(NSGraphicsContext.currentContext.CGContext, 0, sh);   // the LED drawing below works from (0, 0)
+        b = NSMakeRect(0, 0, leds.size.width, leds.size.height);
+    }
     NSBezierPath *slot = [NSBezierPath bezierPathWithRoundedRect:b xRadius:3 yRadius:3];
     [RGB(0x0a0b0c, 1) setFill]; [slot fill];
     [RGB(0xffffff, 0.05) setStroke]; slot.lineWidth = 0.8; [slot stroke];
@@ -1701,9 +1754,9 @@ static void ScaleText(NSString *t, NSPoint p, NSFont *f, NSColor *c) {   // righ
             break;
         }
         case 1: ShapeIcon(ty, NSInsetRect(br, 1.5, 4), ic); break;
-        case 2: Text(@"S", NSMakePoint(NSMidX(br), br.origin.y + 3.5), F(11, NSFontWeightHeavy), _soloBand == s ? RGB(0xf7d58a, 1) : ic, 1, 0); break;
-        case 3: Text(@"×", NSMakePoint(NSMidX(br), br.origin.y + 1.5), F(14.5, NSFontWeightBold), ic, 1, 0); break;
-        case 4: Text(@"▾", NSMakePoint(NSMidX(br), br.origin.y + 3.5), F(11, NSFontWeightBold), ic, 1, 0); break;
+        case 2: TextMid(@"S", NSMidX(br), NSMidY(br), F(11, NSFontWeightHeavy), _soloBand == s ? RGB(0xf7d58a, 1) : ic, 1, 0); break;
+        case 3: Cross(NSMidX(br), NSMidY(br), 3.3, 1.6, ic); break;
+        case 4: DownMark(NSMidX(br), NSMidY(br), 7, ic); break;
         }
     }
     if (_strip == s && s < CHAIN_BANDS) {                                // Pro-Q 3: the shape button opens a row of every shape's picture
@@ -2492,7 +2545,7 @@ static void SegIcon(int kind, NSRect r, NSColor *c) {
         NSColor *c = on ? RGB(self.tint, 1) : kDim;
         int icon = self.icons ? self.icons[i].intValue : 0;
         if (icon) SegIcon(icon, sr, c);
-        else Text(self.titles[i], NSMakePoint(NSMidX(sr), NSMidY(sr) - 6), F(9, NSFontWeightBold), c, 1, 0.5);
+        else TextMid(self.titles[i], NSMidX(sr), NSMidY(sr), F(9, NSFontWeightBold), c, 1, 0.5);
     }
 }
 - (void)mouseDown:(NSEvent *)e {
@@ -2526,8 +2579,8 @@ static void SegIcon(int kind, NSRect r, NSColor *c) {
     NSUInteger k = [self cur];
     CGFloat x = 7;
     if (self.shapes) { ShapeIcon(self.values[k].intValue, NSMakeRect(5, NSMidY(b) - 6, 20, 12), RGB(0xf3dca0, 1)); x = 28; }
-    Text(self.titles[k], NSMakePoint(x, NSMidY(b) - 6), F(9, NSFontWeightBold), kText, 0, 0.3);
-    Text(@"▾", NSMakePoint(b.size.width - 9, NSMidY(b) - 6), F(9, NSFontWeightBold), kDim, 1, 0);
+    TextMid(self.titles[k], x, NSMidY(b), F(9, NSFontWeightBold), kText, 0, 0.3);
+    DownMark(b.size.width - 9, NSMidY(b), 6, kDim);
 }
 - (void)mouseDown:(NSEvent *)e {
     (void)e;
@@ -2562,7 +2615,7 @@ static void SegIcon(int kind, NSRect r, NSColor *c) {
         [RGB(0xf7d58a, 1) setFill]; [bp fill]; CGContextRestoreGState(g);
     } else [[[NSGradient alloc] initWithStartingColor:RGB(0x3a3d40, 1) endingColor:RGB(0x26282a, 1)] drawInBezierPath:bp angle:-90];
     [RGB(0x000000, 0.8) setStroke]; bp.lineWidth = 1; [bp stroke];
-    Text(self.title, NSMakePoint(NSMidX(self.bounds), NSMidY(self.bounds) - 6), F(9, NSFontWeightBold), self.down ? RGB(0x1a1a1a, 1) : kText, 1, 0.6);
+    TextMid(self.title, NSMidX(self.bounds), NSMidY(self.bounds), F(9, NSFontWeightBold), self.down ? RGB(0x1a1a1a, 1) : kText, 1, 0.6);
 }
 - (void)mouseDown:(NSEvent *)e { (void)e; self.down = YES; if (self.began) self.began(); }
 - (void)mouseUp:(NSEvent *)e { (void)e; self.down = NO; if (self.ended) self.ended(); }
@@ -2825,7 +2878,14 @@ static BOOL gSynthSpec;                                // tests: the analyser ke
     [RGB(0x08090a, 1) setStroke]; p.lineWidth = 1; [p stroke];
     if (!_down) { [RGB(0xffffff, 0.1) setFill]; FillOver(NSMakeRect(b.origin.x + 4, b.origin.y + 1, b.size.width - 8, 1)); }
     if (self.lit) { [RGB(0x5aa7ff, 1) setFill]; FillOver(NSMakeRect(b.origin.x + 4, NSMaxY(b) - 2.5, b.size.width - 8, 1.5)); }
-    Text(self.label, NSMakePoint(NSMidX(b), NSMidY(b) - 6 + (_down ? 0.5 : 0)), F(8.5, NSFontWeightBold), _down ? RGB(0xf3dca0, 1) : self.lit ? RGB(0x8cc4ff, 1) : kSilk, 1, 0.8);
+    NSColor *tc = _down ? RGB(0xf3dca0, 1) : self.lit ? RGB(0x8cc4ff, 1) : kSilk; CGFloat my = NSMidY(b) + (_down ? 0.5 : 0);
+    if ([self.label isEqual:@"×"]) Cross(NSMidX(b), my, 3, 1.3, tc);
+    else if ([self.label isEqual:@"›"] || [self.label isEqual:@"‹"]) {
+        [NSGraphicsContext saveGraphicsState];
+        if ([self.label isEqual:@"‹"]) { NSAffineTransform *t = [NSAffineTransform transform]; [t translateXBy:2 * NSMidX(b) yBy:0]; [t scaleXBy:-1 yBy:1]; [t concat]; }
+        Chevron(NSMidX(b), my, 3.2, 1.3, tc);
+        [NSGraphicsContext restoreGraphicsState];
+    } else TextMid(self.label, NSMidX(b), my, F(8.5, NSFontWeightBold), tc, 1, 0.8);
 }
 - (void)mouseDown:(NSEvent *)e { (void)e; _down = YES; [self setNeedsDisplay:YES]; if (self.began) self.began(); }
 - (void)mouseUp:(NSEvent *)e {
@@ -2876,9 +2936,10 @@ static BOOL gSynthSpec;                                // tests: the analyser ke
     if (self.title.length) {
         NSDictionary *ta = @{NSFontAttributeName: F(11, NSFontWeightSemibold), NSKernAttributeName: @0.9, NSForegroundColorAttributeName: kSilk};
         NSSize s = [Silk(self.title) sizeWithAttributes:ta];
-        DrawAt(Silk(self.title), NSMakePoint(x, 12), ta);
+        // the header's line: the middle of the ON lamp (y 20); the title's capitals sit on it, like the buttons beside it
+        DrawAt(Silk(self.title), NSMakePoint(x, CapTop(F(11, NSFontWeightSemibold), 20)), ta);
         if (self.subtitle.length && x + s.width + 10 + 120 < W / 2 - 10)
-            DrawAt(self.subtitle, NSMakePoint(x + s.width + 10, 12.5), @{NSFontAttributeName: F(10.5, NSFontWeightRegular), NSForegroundColorAttributeName: kDim});
+            DrawAt(self.subtitle, NSMakePoint(x + s.width + 10, CapTop(F(10.5, NSFontWeightRegular), 20)), @{NSFontAttributeName: F(10.5, NSFontWeightRegular), NSForegroundColorAttributeName: kDim});
     }
 }
 @end
@@ -2893,63 +2954,6 @@ static const ChipDef kChips[] = {
 };
 #define NCHIPS (sizeof kChips / sizeof *kChips)
 static NSString *Two(const char *s) { NSArray *a = [[NSString stringWithUTF8String:s] componentsSeparatedByString:@"|"]; return a[1]; }   // pro terms in English, as on the gear
-
-@interface MKChain : NSView
-@property (copy) chain_params *(^params)(void);
-@property (copy) void (^toggle)(NSString *key, float v);
-@property (copy) void (^section)(NSString *key, BOOL on);          // EQ and Tube: on / off as a whole (the panel's switch does the same)
-@property (copy) void (^select)(int tab);
-@end
-@implementation MKChain { NSMutableArray<NSValue *> *_rects; }
-- (BOOL)isFlipped { return YES; }
-- (BOOL)acceptsFirstMouse:(NSEvent *)e { (void)e; return YES; }
-- (BOOL)chipOn:(size_t)i p:(chain_params *)p {
-    if (!strcmp(kChips[i].key, "eq")) { for (int b = 0; b < CHAIN_BANDS; b++) if (p->eq_on[b] > 0.5f) return YES; return NO; }
-    if (!strcmp(kChips[i].key, "tube.model")) return p->tube_model >= 1;
-    return chain_get(p, kChips[i].key) > 0.5f;
-}
-- (void)drawRect:(NSRect)r {
-    (void)r;
-    chain_params *p = self.params ? self.params() : NULL; if (!p) return;
-    _rects = [NSMutableArray array];
-    NSFont *f = F(11.5, NSFontWeightMedium);
-    CGFloat total = 0, gap = 18; NSMutableArray *ws = [NSMutableArray array];
-    for (size_t i = 0; i < NCHIPS; i++) { CGFloat w = [Two(kChips[i].title) sizeWithAttributes:@{NSFontAttributeName: f}].width + 34; [ws addObject:@(w)]; total += w; }
-    total += gap * (NCHIPS - 1);
-    CGFloat scale = total > self.bounds.size.width ? self.bounds.size.width / total : 1, x = 0;
-    CGContextRef g = NSGraphicsContext.currentContext.CGContext;
-    for (size_t i = 0; i < NCHIPS; i++) {
-        CGFloat w = [ws[i] doubleValue] * scale;
-        NSRect c = NSMakeRect(x, 4, w, self.bounds.size.height - 8);
-        [_rects addObject:[NSValue valueWithRect:c]];
-        BOOL on = [self chipOn:i p:p] && p->on > 0.5f;
-        NSBezierPath *bp = [NSBezierPath bezierPathWithRoundedRect:c xRadius:7 yRadius:7];
-        [[[NSGradient alloc] initWithStartingColor:on ? RGB(0x3a3d40, 1) : RGB(0x26282a, 1) endingColor:on ? RGB(0x2f3134, 1) : RGB(0x1d1e20, 1)] drawInBezierPath:bp angle:-90];
-        [(on ? RGB(0x5b5f62, 1) : RGB(0x2f3234, 1)) setStroke]; bp.lineWidth = 1; [bp stroke];
-        NSRect led = NSMakeRect(c.origin.x + 10, NSMidY(c) - 3.5, 7, 7);
-        CGContextSaveGState(g);
-        if (on) CGContextSetShadowWithColor(g, CGSizeZero, 6, RGB(0xffb54a, 1).CGColor);
-        [(on ? RGB(0xf7d58a, 1) : RGB(0x3b3426, 1)) setFill]; [[NSBezierPath bezierPathWithOvalInRect:led] fill];
-        CGContextRestoreGState(g);
-        DrawAt(Two(kChips[i].title), NSMakePoint(c.origin.x + 23, NSMidY(c) - 8), @{NSFontAttributeName: f, NSForegroundColorAttributeName: on ? kText : kFaint});
-        if (i + 1 < NCHIPS) Text(@"›", NSMakePoint(NSMaxX(c) + gap * scale / 2, NSMidY(c) - 9), F(13, NSFontWeightRegular), RGB(0x55595c, 1), 1, 0);
-        x += w + gap * scale;
-    }
-}
-- (void)mouseDown:(NSEvent *)e {
-    NSPoint pt = [self convertPoint:e.locationInWindow fromView:nil];
-    chain_params *p = self.params ? self.params() : NULL; if (!p) return;
-    for (NSUInteger i = 0; i < _rects.count; i++) {
-        if (!NSPointInRect(pt, _rects[i].rectValue)) continue;
-        const char *k = kChips[i].key;
-        if ((!strcmp(k, "eq") || !strcmp(k, "tube.model")) && self.section) self.section([NSString stringWithUTF8String:k], ![self chipOn:i p:p]);
-        else self.toggle([NSString stringWithUTF8String:k], chain_get(p, k) > 0.5f ? 0 : 1);
-        if (kChips[i].tab >= 0 && self.select) self.select(kChips[i].tab);
-        [self setNeedsDisplay:YES];
-        return;
-    }
-}
-@end
 
 // ------------------------------------------------------------------ the user's Audio Unit plugins
 // The bridge plays its own instance of each plugin. The window opens a second instance with the
@@ -2971,6 +2975,14 @@ static NSString *PlugName(uint32_t t, uint32_t s, uint32_t m) {
     if (r.location != NSNotFound) n = [n substringFromIndex:NSMaxRange(r)];
     gPlugNames[k] = n;
     return n;
+}
+
+static NSString *PlugFullName(uint32_t t, uint32_t s, uint32_t m) {   // "Maker: Name", as the system lists it
+    AudioComponentDescription d = {t, s, m, 0, 0};
+    AudioComponent c = AudioComponentFindNext(NULL, &d);
+    CFStringRef cn = NULL;
+    if (c && !AudioComponentCopyName(c, &cn) && cn) return (__bridge_transfer NSString *)cn;
+    return PlugName(t, s, m);
 }
 
 @interface MKPlugEditor : NSObject <NSWindowDelegate>
@@ -3162,6 +3174,13 @@ static void PlugMove(chain_entry *e, int from, int to) {
         }
     }
 }
+// On an app page the right end of this row holds the app's own switches (MUTE, TO MIC, MONO/STEREO/BOTH, HEARD ON),
+// some of them under this view: clicks there are theirs, not the plugin row's.
+- (NSView *)hitTest:(NSPoint)p {
+    NSPoint q = [self convertPoint:p fromView:self.superview];
+    if (self.hintEnd > 0 && q.x > self.hintEnd) return nil;
+    return [super hitTest:p];
+}
 - (void)mouseDown:(NSEvent *)ev {
     NSPoint pt = [self convertPoint:ev.locationInWindow fromView:nil];
     chain_entry *e = self.entry ? self.entry() : NULL; if (!e) return;
@@ -3239,11 +3258,493 @@ static void PlugMove(chain_entry *e, int from, int to) {
     chain_entry *e = self.entry ? self.entry() : NULL; if (!e || e->nplug >= CHAIN_PLUGS) return;
     AudioComponentDescription d; [it.representedObject getValue:&d];
     if (self.willChange) self.willChange();
-    chain_plug pl = {arc4random() | 1, d.componentType, d.componentSubType, d.componentManufacturer, 1};
+    chain_plug pl = {arc4random() | 1, d.componentType, d.componentSubType, d.componentManufacturer, 1, CHAIN_STAGES};   // new plugins go last, after the built-in chain
     e->plug[e->nplug++] = pl;
     self.changed(); [self setNeedsDisplay:YES];
     self.open(pl);
 }
+@end
+
+// ------------------------------------------------------------------ the chain: built-in stages and plugins in one order
+// Every stage and every plugin is a chip in processing order; the row wraps to a second line and ends with
+// "+ PLUGIN". Any chip can be dragged to any place: it lifts and follows the mouse, the others slide aside to show
+// where it lands, and on release the order is stored (built-in order as ord.N, a plugin's place as its pos).
+
+typedef struct { int kind, idx; } FlowItem;                 // kind 0: stage (idx ST_*), 1: plugin (idx in entry), 2: "+ PLUGIN"
+@interface MKChain : NSView
+@property (copy) chain_entry *(^entry)(void);
+@property (copy) void (^toggle)(NSString *key, float v);
+@property (copy) void (^section)(NSString *key, BOOL on);          // EQ and Tube: on / off as a whole (the panel's switch does the same)
+@property (copy) void (^select)(int tab);
+@property (copy) void (^willChange)(void);                         // before an edit (undo)
+@property (copy) void (^changed)(void);                            // after the order or a plugin changed
+@property (copy) void (^open)(chain_plug pl);
+@property (copy) void (^removed)(uint32_t pid);
+@property (weak) MKPlugs *plugs;                                    // its plugin menu
+@property CGFloat line2End;                                         // the last line stops here (app switches to the right); 0 = full width
+- (int)sequence:(FlowItem *)out entry:(chain_entry *)e;
+- (void)moveItem:(int)from to:(int)to;                              // indices into the sequence; to = insertion place
+- (void)testDrag:(int)from to:(NSPoint)pt;                          // tests: a chip held and carried to pt (for a picture)
+- (void)testRelease;                                                // tests: let it go there
+@property (copy) void (^flushPlug)(uint32_t pid);                   // an open plugin window writes its state now (before a copy)
+- (BOOL)key:(NSEvent *)ev;                                          // ⌘C ⌘X ⌘V ⌘D on the selected plugin
+- (void)copyPlug:(int)idx;                                          // idx: into the entry's plugins
+- (BOOL)pasteAt:(int)to;                                            // to: insertion place in the sequence
+- (void)duplicatePlug:(int)idx;
+@property uint32_t selected;                                        // the plugin clicked last (its id), 0: none
+- (int)linesFor:(CGFloat)W end2:(CGFloat)end2;                      // how many lines the chain needs at that width
+- (int)lines;
+- (NSRect)rectOf:(int)i;                                            // tests: where chip i of the sequence is
+@end
+// The plugin clipboard: one plugin with its full state, kept for the window's life, so it can go to another page.
+static chain_plug gClip; static NSData *gClipState; static BOOL gHasClip;
+@implementation MKChain {
+    NSMutableDictionary<NSString *, NSValue *> *_cur;               // where each chip is drawn now (animated)
+    NSTimer *_anim;
+    NSString *_tipSig;                                              // the chip places the tooltips were made for
+    CGFloat _lastW, _lastEnd2; chain_entry *_lastE;                 // a new size or page: chips go straight to their places
+    int _press, _drop; NSPoint _pressPt, _mouse; BOOL _moving; int _pressPart;   // part: 0 body, 1 lamp, 2 name, 3 ×
+}
+- (BOOL)isFlipped { return YES; }
+- (BOOL)acceptsFirstMouse:(NSEvent *)e { (void)e; return YES; }
+- (int)sequence:(FlowItem *)out entry:(chain_entry *)e {
+    int8_t ord[CHAIN_STAGES]; chain_order_of(&e->p, ord);
+    int n = 0;
+    for (int at = 0; at <= CHAIN_STAGES; at++) {
+        for (int k = 0; k < e->nplug; k++) if (e->plug[k].pos == at || (at == CHAIN_STAGES && e->plug[k].pos > CHAIN_STAGES)) out[n++] = (FlowItem){1, k};
+        if (at < CHAIN_STAGES) out[n++] = (FlowItem){0, ord[at]};
+    }
+    if (e->nplug < CHAIN_PLUGS) out[n++] = (FlowItem){2, 0};
+    return n;
+}
+static NSString *FlowKey(FlowItem it, chain_entry *e) {
+    return it.kind == 0 ? [NSString stringWithFormat:@"s%d", it.idx] : it.kind == 1 ? [NSString stringWithFormat:@"p%08x", e->plug[it.idx].id] : @"add";
+}
+static const ChipDef *StageChip(int st) {                   // kChips is in the default order: index = stage
+    return st >= 0 && st < (int)NCHIPS ? &kChips[st] : &kChips[0];
+}
+- (NSString *)title:(FlowItem)it entry:(chain_entry *)e {
+    if (it.kind == 0) return Two(StageChip(it.idx)->title);
+    if (it.kind == 1) {                                        // the chip has an "AU" badge: Apple's "AUDelay" reads "Delay" next to it
+        chain_plug pl = it.idx < 0 ? gClip : e->plug[it.idx];        // idx -1: the one copied
+        NSString *n = PlugName(pl.type, pl.sub, pl.manu);
+        if (n.length > 3 && [n hasPrefix:@"AU"] && [NSCharacterSet.uppercaseLetterCharacterSet characterIsMember:[n characterAtIndex:2]]) n = [n substringFromIndex:2];
+        return n;
+    }
+    return @"+ PLUGIN";
+}
+- (CGFloat)width:(FlowItem)it entry:(chain_entry *)e cap:(CGFloat)cap {
+    NSFont *f = F(11.5, NSFontWeightMedium);
+    CGFloat t = [[self title:it entry:e] sizeWithAttributes:@{NSFontAttributeName: f}].width;
+    return it.kind == 0 ? t + 34 : it.kind == 1 ? MIN(t, cap) + 80 : t + 26;   // a plugin: lamp, "AU" badge, name (cut to cap), ×
+}
+// A plugin's name gets shorter step by step before anything else gives way: cut in the middle ("bb-ex…362"), so both
+// its start and its version stay; the whole name is in the tooltip. Only then do the chips shrink.
+static const CGFloat kNameCaps[] = {150, 130, 115, 100, 88, 76, 66, 56, 48};
+// Chips left to right over `lines` lines (the last one ends at end2). *readable: it fits with names of 76 pt or more.
+- (NSArray<NSValue *> *)layout:(FlowItem *)seq n:(int)n entry:(chain_entry *)e width:(CGFloat)W end2:(CGFloat)end2 lines:(int)lines readable:(BOOL *)readable {
+    CGFloat lh = 38, h = 30;
+    NSMutableArray *r = [NSMutableArray array];
+    int ncap = (int)(sizeof kNameCaps / sizeof *kNameCaps);
+    for (int step = 0; step < ncap + 10; step++) {
+        CGFloat cap = kNameCaps[MIN(step, ncap - 1)], sc = step < ncap ? 1 : 1 - 0.05 * (step - ncap + 1), gap = (step ? 14 : 18) * sc;
+        [r removeAllObjects];
+        int line = 0; CGFloat x = 0; BOOL fits = YES;
+        for (int i = 0; i < n; i++) {
+            CGFloat w = [self width:seq[i] entry:e cap:cap] * sc, lim = line == lines - 1 ? end2 : W;
+            if (x > 0 && x + w > lim) { line++; x = 0; lim = line == lines - 1 ? end2 : W; }
+            if (line >= lines || x + w > lim) { fits = NO; break; }
+            [r addObject:[NSValue valueWithRect:NSMakeRect(x, 4 + line * lh, w, h)]];
+            x += w + gap;
+        }
+        if (fits) { if (readable) *readable = step < ncap && cap >= 76; return r; }
+    }
+    if (readable) *readable = NO;
+    return r;                                                  // does not fit even shrunk: what fits is drawn
+}
+- (int)lines { return MAX(2, (int)lround(self.bounds.size.height / 38)); }
+- (NSArray<NSValue *> *)layout:(FlowItem *)seq n:(int)n entry:(chain_entry *)e {
+    CGFloat W = self.bounds.size.width;
+    return [self layout:seq n:n entry:e width:W end2:self.line2End > 0 ? self.line2End : W lines:[self lines] readable:NULL];
+}
+- (int)linesFor:(CGFloat)W end2:(CGFloat)end2 {               // two lines while the names stay readable, else three
+    chain_entry *e = self.entry ? self.entry() : NULL; if (!e) return 2;
+    FlowItem seq[CHAIN_STAGES + CHAIN_PLUGS + 1]; int n = [self sequence:seq entry:e];
+    BOOL ok = NO; [self layout:seq n:n entry:e width:W end2:end2 > 0 ? end2 : W lines:2 readable:&ok];
+    return ok ? 2 : 3;
+}
+- (BOOL)stageOn:(int)st p:(chain_params *)p {
+    const char *k = StageChip(st)->key;
+    if (!strcmp(k, "eq")) { for (int b = 0; b < CHAIN_BANDS; b++) if (p->eq_on[b] > 0.5f) return YES; return NO; }
+    if (!strcmp(k, "tube.model")) return p->tube_model >= 1;
+    return chain_get(p, k) > 0.5f;
+}
+// The sequence as it would be with item `from` moved to insertion place `to` (the dragged chip's preview).
+static int Moved(const FlowItem *seq, int n, int from, int to, FlowItem *out) {
+    int m = 0; FlowItem mv = seq[from];
+    for (int i = 0; i <= n; i++) {
+        if (i == to) out[m++] = mv;
+        if (i < n && i != from) out[m++] = seq[i];
+    }
+    return m;
+}
+- (void)drawChip:(FlowItem)it at:(NSRect)c entry:(chain_entry *)e lifted:(BOOL)lifted {
+    CGContextRef g = NSGraphicsContext.currentContext.CGContext;
+    NSFont *f = F(11.5, NSFontWeightMedium);
+    if (it.kind == 2) {
+        NSBezierPath *bp = [NSBezierPath bezierPathWithRoundedRect:NSInsetRect(c, 0.5, 0.5) xRadius:7 yRadius:7];
+        CGFloat dash[] = {3, 3}; [bp setLineDash:dash count:2 phase:0];
+        [RGB(0x6a6e71, 1) setStroke]; bp.lineWidth = 1; [bp stroke];
+        TextMid(@"+ PLUGIN", NSMidX(c), NSMidY(c), f, kDim, 1, 0);
+        return;
+    }
+    BOOL on = it.kind == 0 ? [self stageOn:it.idx p:&e->p] && e->p.on > 0.5f : e->plug[it.idx].on && e->p.on > 0.5f;
+    NSBezierPath *bp = [NSBezierPath bezierPathWithRoundedRect:c xRadius:7 yRadius:7];
+    if (lifted) { CGContextSaveGState(g); CGContextSetShadowWithColor(g, CGSizeMake(0, 6), 12, RGB(0, 0.75).CGColor); [RGB(0x3a3d40, 1) setFill]; [bp fill]; CGContextRestoreGState(g); }
+    BOOL pl = it.kind == 1;                                    // the user's own plugin: a cooler chip with an "AU" badge
+    [[[NSGradient alloc] initWithStartingColor:pl ? (on ? RGB(0x313c46, 1) : RGB(0x222830, 1)) : on ? RGB(0x3a3d40, 1) : RGB(0x26282a, 1)
+                                   endingColor:pl ? (on ? RGB(0x28313a, 1) : RGB(0x1b2026, 1)) : on ? RGB(0x2f3134, 1) : RGB(0x1d1e20, 1)] drawInBezierPath:bp angle:-90];
+    BOOL sel = pl && !lifted && e->plug[it.idx].id == self.selected;   // the selected plugin (⌘C / ⌘D / ⌘V)
+    [(lifted ? RGB(0xf7d58a, 0.9) : sel ? RGB(0xa9c8e2, 0.95) : pl ? (on ? RGB(0x56697a, 1) : RGB(0x2e3944, 1)) : on ? RGB(0x5b5f62, 1) : RGB(0x2f3234, 1)) setStroke];
+    if (sel) bp.lineWidth = 1.6; bp.lineWidth = lifted ? 1.2 : 1; [bp stroke];
+    NSRect led = NSMakeRect(c.origin.x + 10, NSMidY(c) - 3.5, 7, 7);
+    CGContextSaveGState(g);
+    if (on) CGContextSetShadowWithColor(g, CGSizeZero, 6, RGB(0xffb54a, 1).CGColor);
+    [(on ? RGB(0xf7d58a, 1) : RGB(0x3b3426, 1)) setFill]; [[NSBezierPath bezierPathWithOvalInRect:led] fill];
+    CGContextRestoreGState(g);
+    NSString *t = [self title:it entry:e];
+    NSMutableParagraphStyle *ps = [NSMutableParagraphStyle new]; ps.lineBreakMode = pl ? NSLineBreakByTruncatingMiddle : NSLineBreakByTruncatingTail;
+    CGFloat tx = c.origin.x + 23;
+    if (pl) {                                                  // the badge: this one is yours, not built into Mona
+        NSRect bdg = NSMakeRect(tx, NSMidY(c) - 7, 21, 14);
+        NSBezierPath *bb = [NSBezierPath bezierPathWithRoundedRect:bdg xRadius:3 yRadius:3];
+        [RGB(0x8fb3d1, on ? 0.22 : 0.1) setFill]; [bb fill];
+        [RGB(0x8fb3d1, on ? 0.7 : 0.35) setStroke]; bb.lineWidth = 0.8; [bb stroke];
+        TextMid(@"AU", NSMidX(bdg), NSMidY(bdg), F(8.5, NSFontWeightBold), RGB(0xa9c8e2, on ? 1 : 0.5), 1, 0);
+        tx += 27;
+    }
+    CGFloat tw = NSMaxX(c) - tx - (pl ? 22 : 8);
+    CGFloat nameTop = CapTop(f, NSMidY(c));
+    [t drawInRect:NSMakeRect(tx, nameTop, MAX(0, tw), ceil(f.ascender - f.descender + f.leading) + 1) withAttributes:@{NSFontAttributeName: f, NSForegroundColorAttributeName: on ? kText : kFaint, NSParagraphStyleAttributeName: ps}];
+    if (it.kind == 1) Cross(NSMaxX(c) - 11, NSMidY(c), 3.2, 1.3, kDim);
+}
+- (void)drawRect:(NSRect)r {
+    (void)r;
+    chain_entry *e = self.entry ? self.entry() : NULL; if (!e) return;
+    if (!_cur) _cur = [NSMutableDictionary dictionary];
+    if (self.bounds.size.width != _lastW || self.line2End != _lastEnd2 || e != _lastE) { [_cur removeAllObjects]; _lastW = self.bounds.size.width; _lastEnd2 = self.line2End; _lastE = e; }
+    FlowItem seq[CHAIN_STAGES + CHAIN_PLUGS + 1], view[CHAIN_STAGES + CHAIN_PLUGS + 2];
+    int n = [self sequence:seq entry:e], vn = n;
+    BOOL drag = _moving && _press >= 0 && _press < n && seq[_press].kind != 2;
+    if (drag) vn = Moved(seq, n, _press, _drop, view); else memcpy(view, seq, sizeof(FlowItem) * (size_t)n);
+    NSArray<NSValue *> *tg = [self layout:view n:vn entry:e];
+    BOOL moving = NO; NSMutableSet *live = [NSMutableSet set];
+    for (NSUInteger i = 0; i < tg.count; i++) {                 // ease every chip toward its place
+        NSString *k = FlowKey(view[i], e); [live addObject:k];
+        NSRect t = tg[i].rectValue, c = _cur[k] ? _cur[k].rectValue : t;
+        if (fabs(c.origin.y - t.origin.y) > 20) c.origin.y = t.origin.y;   // another line: no diagonal flight through other chips
+        c.origin.x += (t.origin.x - c.origin.x) * 0.3; c.origin.y += (t.origin.y - c.origin.y) * 0.3; c.size = t.size;
+        if (fabs(c.origin.x - t.origin.x) < 0.4 && fabs(c.origin.y - t.origin.y) < 0.4) c = t; else moving = YES;
+        _cur[k] = [NSValue valueWithRect:c];
+    }
+    for (NSString *k in _cur.allKeys) if (![live containsObject:k]) [_cur removeObjectForKey:k];
+    for (NSUInteger i = 0; i < tg.count; i++) {
+        NSRect c = _cur[FlowKey(view[i], e)].rectValue;
+        BOOL isDragged = drag && view[i].kind == seq[_press].kind && view[i].idx == seq[_press].idx;
+        if (isDragged) {                                        // its slot: a faint outline where it will land
+            NSBezierPath *bp = [NSBezierPath bezierPathWithRoundedRect:NSInsetRect(tg[i].rectValue, 0.5, 0.5) xRadius:7 yRadius:7];
+            CGFloat dash[] = {2, 3}; [bp setLineDash:dash count:2 phase:0]; [RGB(0xf7d58a, 0.5) setStroke]; [bp stroke];
+            continue;
+        }
+        [self drawChip:view[i] at:c entry:e lifted:NO];
+        if (i + 1 < tg.count && NSMinY(tg[i + 1].rectValue) == NSMinY(tg[i].rectValue) && view[i + 1].kind != 2)
+            Chevron((NSMaxX(c) + NSMinX(_cur[FlowKey(view[i + 1], e)].rectValue)) / 2, NSMidY(c), 3.2, 1.3, RGB(0x55595c, 1));
+    }
+    if (drag) {                                                 // the lifted chip under the mouse
+        [self drawChip:seq[_press] at:NSInsetRect([self liftedRect:seq n:n entry:e], -1, -0.5) entry:e lifted:YES];
+    }
+    if (!drag && tg.count == (NSUInteger)n && view[n - 1].kind == 2) {   // after "+ PLUGIN", when there is room: what is what
+        NSRect add = tg.lastObject.rectValue;
+        BOOL lastLine = NSMinY(add) > 38 * ([self lines] - 1);
+        CGFloat end = lastLine && self.line2End > 0 ? self.line2End : self.bounds.size.width, hx = NSMaxX(add) + 16;
+        NSFont *hf = F(10.5, NSFontWeightRegular);
+        NSArray *full = e->nplug ? @[SS(@"— твои плагины (Audio Unit с этого Мака)", @"— your plugins (Audio Unit on this Mac)"), SS(@"· без значка — встроено в Mona · перетаскивай в любой порядок", @"· no badge: built into Mona · drag into any order")]
+                                 : @[SS(@"— твои плагины с этого Мака", @"— your plugins from this Mac"), SS(@"· остальное встроено в Mona · перетаскивай в любой порядок", @"· the rest is built into Mona · drag into any order")];
+        for (int variant = 0; variant < 3; variant++) {
+            NSString *a = variant == 2 ? SS(@"— твои плагины", @"— your plugins") : full[0], *b = variant == 0 ? full[1] : nil;
+            CGFloat w = 21 + 6 + [a sizeWithAttributes:@{NSFontAttributeName: hf}].width + (b ? 6 + [b sizeWithAttributes:@{NSFontAttributeName: hf}].width : 0);
+            if (hx + w > end) continue;
+            NSRect bdg = NSMakeRect(hx, NSMidY(add) - 7, 21, 14);
+            NSBezierPath *bb = [NSBezierPath bezierPathWithRoundedRect:bdg xRadius:3 yRadius:3];
+            [RGB(0x8fb3d1, 0.18) setFill]; [bb fill]; [RGB(0x8fb3d1, 0.6) setStroke]; bb.lineWidth = 0.8; [bb stroke];
+            TextMid(@"AU", NSMidX(bdg), NSMidY(bdg), F(8.5, NSFontWeightBold), RGB(0xa9c8e2, 1), 1, 0);
+            CGFloat x = NSMaxX(bdg) + 6;
+            TextMid(a, x, NSMidY(add), hf, kDim, 0, 0);
+            if (b) TextMid(b, x + [a sizeWithAttributes:@{NSFontAttributeName: hf}].width + 6, NSMidY(add), hf, kFaint, 0, 0);
+            break;
+        }
+    }
+    if (!drag && !moving) {                                     // a tooltip per chip: a plugin's full name and maker
+        NSMutableString *sig = [NSMutableString string];
+        for (NSValue *v in tg) [sig appendString:NSStringFromRect(v.rectValue)];
+        if (![sig isEqual:_tipSig]) {
+            _tipSig = sig; [self removeAllToolTips];
+            for (NSValue *v in tg) [self addToolTipRect:v.rectValue owner:self userData:NULL];
+        }
+    }
+    if (moving && !_anim) {
+        __weak MKChain *w = self;
+        _anim = [NSTimer scheduledTimerWithTimeInterval:1.0 / 60 repeats:YES block:^(NSTimer *t) { (void)t; [w setNeedsDisplay:YES]; }];
+        [[NSRunLoop currentRunLoop] addTimer:_anim forMode:NSEventTrackingRunLoopMode];
+    } else if (!moving && _anim && !_moving) { [_anim invalidate]; _anim = nil; }
+}
+// On an app page the right end of the second line holds the app's own switches: clicks there are theirs.
+- (NSView *)hitTest:(NSPoint)p {
+    NSPoint q = [self convertPoint:p fromView:self.superview];
+    if (self.line2End > 0 && q.y > 38 * ([self lines] - 1) && q.x > self.line2End) return nil;
+    return [super hitTest:p];
+}
+- (NSString *)view:(NSView *)v stringForToolTip:(NSToolTipTag)tag point:(NSPoint)pt userData:(void *)d {
+    (void)v; (void)tag; (void)d;
+    chain_entry *e = self.entry ? self.entry() : NULL; int part = 0, i = [self itemAt:pt part:&part];
+    if (!e || i < 0) return nil;
+    FlowItem seq[CHAIN_STAGES + CHAIN_PLUGS + 1]; [self sequence:seq entry:e];
+    FlowItem it = seq[i];
+    NSString *drag = SS(@"перетащи в любое место цепочки", @"drag it anywhere in the chain");
+    if (it.kind == 2) return [NSString stringWithFormat:SS(@"Добавить плагин Audio Unit с этого Мака (до %d)", @"Add an Audio Unit plugin from this Mac (up to %d)"), CHAIN_PLUGS];
+    if (it.kind == 0) return [NSString stringWithFormat:SS(@"%@ — встроено в Mona\nЩелчок — вкл./выкл. · %@", @"%@ — built into Mona\nClick: on / off · %@"), [self title:it entry:e], drag];
+    chain_plug pl = e->plug[it.idx];
+    return [NSString stringWithFormat:SS(@"%@\nТвой плагин (Audio Unit) · лампа — вкл./выкл. · имя — окно плагина · × — убрать · %@\nПравый щелчок или ⌘C / ⌘V / ⌘D — копировать, вставить, дублировать (с настройками, можно на другую страницу)", @"%@\nYour plugin (Audio Unit) · lamp: on / off · name: its window · ×: remove · %@\nRight click or ⌘C / ⌘V / ⌘D: copy, paste, duplicate (with its settings, also to another page)"),
+            PlugFullName(pl.type, pl.sub, pl.manu), drag];
+}
+- (int)itemAt:(NSPoint)pt part:(int *)part {
+    chain_entry *e = self.entry ? self.entry() : NULL; if (!e) return -1;
+    FlowItem seq[CHAIN_STAGES + CHAIN_PLUGS + 1]; int n = [self sequence:seq entry:e];
+    NSArray<NSValue *> *rs = [self layout:seq n:n entry:e];
+    for (NSUInteger i = 0; i < rs.count; i++) {
+        NSRect c = rs[i].rectValue; if (!NSPointInRect(pt, c)) continue;
+        *part = seq[i].kind != 1 ? 0 : pt.x < c.origin.x + 22 ? 1 : pt.x > NSMaxX(c) - 22 ? 3 : 2;
+        return (int)i;
+    }
+    return -1;
+}
+- (void)mouseDown:(NSEvent *)ev {
+    NSPoint pt = [self convertPoint:ev.locationInWindow fromView:nil];
+    _press = [self itemAt:pt part:&_pressPart]; _pressPt = _mouse = pt; _moving = NO; _drop = _press;
+}
+- (void)mouseDragged:(NSEvent *)ev { [self dragTo:[self convertPoint:ev.locationInWindow fromView:nil]]; }
+- (void)testDrag:(int)from to:(NSPoint)pt {
+    int part; NSRect c = NSZeroRect; chain_entry *e = self.entry ? self.entry() : NULL; if (!e) return;
+    FlowItem seq[CHAIN_STAGES + CHAIN_PLUGS + 1]; int n = [self sequence:seq entry:e];
+    if (from < 0 || from >= n) return;
+    c = [self layout:seq n:n entry:e][from].rectValue;
+    _press = from; _pressPart = 0; _pressPt = NSMakePoint(NSMidX(c), NSMidY(c)); _moving = NO; (void)part;
+    for (int i = 1; i <= 30; i++) [self dragTo:NSMakePoint(_pressPt.x + (pt.x - _pressPt.x) * i / 30, _pressPt.y + (pt.y - _pressPt.y) * i / 30)];
+    for (int i = 0; i < 40; i++) [self display];                  // let the others slide into place
+}
+// The lifted chip: its home place moved with the mouse, kept inside the strip (it never slides under the panels).
+- (NSRect)liftedRect:(FlowItem *)seq n:(int)n entry:(chain_entry *)e {
+    NSRect home = [self layout:seq n:n entry:e][_press].rectValue;
+    NSRect m = NSOffsetRect(home, _mouse.x - _pressPt.x, _mouse.y - _pressPt.y - 3);
+    NSRect b = self.bounds;
+    m.origin.x = MAX(1, MIN(m.origin.x, NSMaxX(b) - m.size.width - 1));
+    m.origin.y = MAX(1, MIN(m.origin.y, NSMaxY(b) - m.size.height - 1));
+    if (self.line2End > 0 && NSMidY(m) > 38 * ([self lines] - 1)) m.origin.x = MAX(1, MIN(m.origin.x, self.line2End - m.size.width));   // not over the app's switches
+    return m;
+}
+// Where it lands: of all the places, the one whose dashed slot (the layout with the chip put there) is nearest to it.
+// So the slot under the chip is the place, whatever the wrapping, the end of the chain included.
+- (int)dropFor:(NSRect)lift seq:(FlowItem *)seq n:(int)n entry:(chain_entry *)e {
+    int best = _press, maxTo = n - (seq[n - 1].kind == 2 ? 1 : 0);
+    double bd = 1e18;
+    NSArray<NSValue *> *now = [self layout:seq n:n entry:e];        // on "+ PLUGIN" or past the last chip: the end
+    if ((int)now.count == n) {
+        NSRect last = now[n - 1].rectValue;
+        if (fabs(NSMidY(lift) - NSMidY(last)) < 19 && NSMidX(lift) > NSMinX(last) - 6) return maxTo;
+    }
+    for (int to = 0; to <= maxTo; to++) {
+        FlowItem v[CHAIN_STAGES + CHAIN_PLUGS + 2]; int vn = Moved(seq, n, _press, to, v);
+        NSArray<NSValue *> *r = [self layout:v n:vn entry:e];
+        int at = to > _press ? to - 1 : to;
+        if (at >= (int)r.count) continue;
+        NSRect sl = r[at].rectValue;
+        double ox = MAX(0, fabs(NSMidX(lift) - NSMidX(sl)) - sl.size.width / 2), oy = MAX(0, fabs(NSMidY(lift) - NSMidY(sl)) - sl.size.height / 2);
+        double d = hypot(ox, oy * 2.5) + 0.1 * hypot(NSMidX(lift) - NSMidX(sl), (NSMidY(lift) - NSMidY(sl)) * 2.5);   // inside a slot wins
+        if (d < bd) { bd = d; best = to; }
+    }
+    return best;
+}
+- (void)testRelease { if (_moving && _press >= 0) [self moveItem:_press to:_drop]; _press = -1; _moving = NO; [self setNeedsDisplay:YES]; }
+- (NSRect)rectOf:(int)i {
+    chain_entry *e = self.entry ? self.entry() : NULL; if (!e) return NSZeroRect;
+    FlowItem seq[CHAIN_STAGES + CHAIN_PLUGS + 1]; int n = [self sequence:seq entry:e];
+    NSArray<NSValue *> *r = [self layout:seq n:n entry:e];
+    return i >= 0 && i < (int)r.count ? r[i].rectValue : NSZeroRect;
+}
+- (void)dragTo:(NSPoint)pt {
+    chain_entry *e = self.entry ? self.entry() : NULL;
+    if (_press < 0 || !e) return;
+    FlowItem seq[CHAIN_STAGES + CHAIN_PLUGS + 1]; int n = [self sequence:seq entry:e];
+    if (seq[_press].kind == 2) return;
+    if (!_moving && hypot(pt.x - _pressPt.x, pt.y - _pressPt.y) < 5) return;
+    _moving = YES; _mouse = pt;
+    _drop = [self dropFor:[self liftedRect:seq n:n entry:e] seq:seq n:n entry:e];
+    [[NSCursor closedHandCursor] set];
+    [self setNeedsDisplay:YES];
+}
+- (void)mouseUp:(NSEvent *)ev {
+    (void)ev;
+    chain_entry *e = self.entry ? self.entry() : NULL;
+    int from = _press; _press = -1;
+    if (!e || from < 0) { _moving = NO; return; }
+    FlowItem seq[CHAIN_STAGES + CHAIN_PLUGS + 1]; int n = [self sequence:seq entry:e];
+    if (from >= n) { _moving = NO; return; }
+    if (_moving) {
+        _moving = NO; [[NSCursor arrowCursor] set];
+        [self moveItem:from to:_drop];
+        [self setNeedsDisplay:YES];
+        return;
+    }
+    FlowItem it = seq[from];
+    if (it.kind == 2) { NSRect c = [self layout:seq n:n entry:e][from].rectValue; [[self.plugs pluginMenu] popUpMenuPositioningItem:nil atLocation:NSMakePoint(c.origin.x, NSMaxY(c) + 4) inView:self]; return; }
+    if (it.kind == 0) {
+        const ChipDef *cd = StageChip(it.idx); const char *k = cd->key;
+        if ((!strcmp(k, "eq") || !strcmp(k, "tube.model")) && self.section) self.section([NSString stringWithUTF8String:k], ![self stageOn:it.idx p:&e->p]);
+        else self.toggle([NSString stringWithUTF8String:k], chain_get(&e->p, k) > 0.5f ? 0 : 1);
+        if (cd->tab >= 0 && self.select) self.select(cd->tab);
+    }
+    if (it.kind == 1) self.selected = e->plug[it.idx].id; else self.selected = 0;   // the plugin ⌘C / ⌘D / ⌘V work on
+    if (it.kind == 1 && _pressPart == 1) { if (self.willChange) self.willChange(); e->plug[it.idx].on = !e->plug[it.idx].on; self.changed(); }
+    else if (it.kind == 1 && _pressPart == 3) [self removePlug:it.idx];
+    else if (it.kind == 1) self.open(e->plug[it.idx]);
+    [self setNeedsDisplay:YES];
+}
+- (void)moveItem:(int)from to:(int)to { [self reorder:from to:to record:YES]; }
+- (void)reorder:(int)from to:(int)to record:(BOOL)rec {
+    chain_entry *e = self.entry ? self.entry() : NULL; if (!e) return;
+    FlowItem seq[CHAIN_STAGES + CHAIN_PLUGS + 1], nw[CHAIN_STAGES + CHAIN_PLUGS + 2];
+    int n = [self sequence:seq entry:e];
+    if (from < 0 || from >= n || seq[from].kind == 2) return;
+    if (to == from || to == from + 1) { if (!rec) self.changed(); return; }
+    int m = Moved(seq, n, from, to, nw);
+    if (m && nw[m - 1].kind != 2 && e->nplug < CHAIN_PLUGS) return;   // nothing goes after "+ PLUGIN"
+    if (rec && self.willChange) self.willChange();
+    chain_plug np[CHAIN_PLUGS]; int k = 0, st = 0;
+    for (int i = 0; i < m; i++) {
+        if (nw[i].kind == 0) e->p.ord[st++] = nw[i].idx;
+        else if (nw[i].kind == 1) { np[k] = e->plug[nw[i].idx]; np[k].pos = st; k++; }
+    }
+    memcpy(e->plug, np, sizeof(chain_plug) * (size_t)k);
+    self.changed();
+}
+// ---- copy and paste: a copy is the same plugin with its whole state, under a new id (its own state file)
+static NSData *PlugState(uint32_t pid) { char p[1200]; ph_state_path(pid, p, sizeof p); return [NSData dataWithContentsOfFile:@(p)]; }
+- (BOOL)insertCopyOf:(chain_plug)src state:(NSData *)st at:(int)to {
+    chain_entry *e = self.entry ? self.entry() : NULL;
+    if (!e || e->nplug >= CHAIN_PLUGS) { NSBeep(); return NO; }
+    if (self.willChange) self.willChange();
+    chain_plug pl = src; pl.id = arc4random() | 1; pl.pos = CHAIN_STAGES;
+    if (st) {
+        char p[1200]; ph_state_path(pl.id, p, sizeof p); NSString *ps = @(p);
+        [[NSFileManager defaultManager] createDirectoryAtPath:ps.stringByDeletingLastPathComponent withIntermediateDirectories:YES attributes:nil error:nil];
+        [st writeToFile:ps atomically:YES];
+    }
+    e->plug[e->nplug++] = pl;                                  // last of all (after the last stage), then to its place
+    FlowItem seq[CHAIN_STAGES + CHAIN_PLUGS + 1]; int n = [self sequence:seq entry:e], from = -1;
+    for (int i = 0; i < n; i++) if (seq[i].kind == 1 && seq[i].idx == e->nplug - 1) from = i;
+    [self reorder:from to:MIN(to, from) record:NO];
+    self.selected = pl.id;
+    [self setNeedsDisplay:YES];
+    return YES;
+}
+- (void)copyPlug:(int)idx {
+    chain_entry *e = self.entry ? self.entry() : NULL; if (!e || idx < 0 || idx >= e->nplug) return;
+    if (self.flushPlug) self.flushPlug(e->plug[idx].id);
+    gClip = e->plug[idx]; gClipState = PlugState(gClip.id); gHasClip = YES;
+}
+- (BOOL)pasteAt:(int)to { if (!gHasClip) { NSBeep(); return NO; } return [self insertCopyOf:gClip state:gClipState at:to]; }
+- (void)duplicatePlug:(int)idx {
+    chain_entry *e = self.entry ? self.entry() : NULL; if (!e || idx < 0 || idx >= e->nplug) return;
+    if (self.flushPlug) self.flushPlug(e->plug[idx].id);
+    int at = [self seqIndexOfPlug:idx];
+    [self insertCopyOf:e->plug[idx] state:PlugState(e->plug[idx].id) at:at + 1];
+}
+- (void)removePlug:(int)idx {
+    chain_entry *e = self.entry ? self.entry() : NULL; if (!e || idx < 0 || idx >= e->nplug) return;
+    if (self.willChange) self.willChange();
+    uint32_t pid = e->plug[idx].id;
+    memmove(&e->plug[idx], &e->plug[idx + 1], (size_t)(e->nplug - idx - 1) * sizeof(chain_plug));
+    e->nplug--;
+    if (self.selected == pid) self.selected = 0;
+    self.changed(); self.removed(pid);
+    [self setNeedsDisplay:YES];
+}
+- (int)seqIndexOfPlug:(int)idx {
+    chain_entry *e = self.entry ? self.entry() : NULL; if (!e) return -1;
+    FlowItem seq[CHAIN_STAGES + CHAIN_PLUGS + 1]; int n = [self sequence:seq entry:e];
+    for (int i = 0; i < n; i++) if (seq[i].kind == 1 && seq[i].idx == idx) return i;
+    return -1;
+}
+- (int)selectedIdx {
+    chain_entry *e = self.entry ? self.entry() : NULL; if (!e || !self.selected) return -1;
+    for (int k = 0; k < e->nplug; k++) if (e->plug[k].id == self.selected) return k;
+    return -1;
+}
+- (int)endPlace {
+    chain_entry *e = self.entry ? self.entry() : NULL; if (!e) return 0;
+    FlowItem seq[CHAIN_STAGES + CHAIN_PLUGS + 1]; int n = [self sequence:seq entry:e];
+    return n - (n && seq[n - 1].kind == 2 ? 1 : 0);
+}
+// By the key's place (any keyboard layout): C 8, X 7, V 9, D 2.
+- (BOOL)key:(NSEvent *)ev {
+    if (!(ev.modifierFlags & NSEventModifierFlagCommand) || (ev.modifierFlags & (NSEventModifierFlagShift | NSEventModifierFlagOption | NSEventModifierFlagControl))) return NO;
+    if (self.hidden || [self.window.firstResponder isKindOfClass:[NSTextView class]]) return NO;
+    int sel = [self selectedIdx];
+    switch (ev.keyCode) {
+    case 8: if (sel < 0) return NO; [self copyPlug:sel]; return YES;
+    case 7: if (sel < 0) return NO; [self copyPlug:sel]; [self removePlug:sel]; return YES;
+    case 2: if (sel < 0) return NO; [self duplicatePlug:sel]; return YES;
+    case 9: if (!gHasClip) return NO; [self pasteAt:sel >= 0 ? [self seqIndexOfPlug:sel] + 1 : [self endPlace]]; return YES;
+    }
+    return NO;
+}
+// Right click: what can be done with this chip, and pasting before or after it.
+- (NSMenu *)menuForEvent:(NSEvent *)ev {
+    chain_entry *e = self.entry ? self.entry() : NULL; if (!e) return nil;
+    int part = 0, i = [self itemAt:[self convertPoint:ev.locationInWindow fromView:nil] part:&part];
+    FlowItem seq[CHAIN_STAGES + CHAIN_PLUGS + 1]; int n = [self sequence:seq entry:e];
+    NSMenu *m = [NSMenu new]; m.autoenablesItems = NO;
+    NSMenuItem *(^add)(NSString *, NSString *, void (^)(void)) = ^NSMenuItem *(NSString *t, NSString *k, void (^act)(void)) {
+        NSMenuItem *it = [m addItemWithTitle:t action:@selector(menuAct:) keyEquivalent:k ?: @""]; it.target = self; it.representedObject = act;
+        return it;
+    };
+    __weak MKChain *w = self;
+    BOOL full = e->nplug >= CHAIN_PLUGS;
+    NSString *clip = gHasClip ? [self title:(FlowItem){1, -1} entry:e] : nil;
+    if (i >= 0 && seq[i].kind == 1) {
+        int idx = seq[i].idx; chain_plug pl = e->plug[idx];
+        self.selected = pl.id; [self setNeedsDisplay:YES];
+        add(SS(@"Открыть окно плагина", @"Open the plugin's window"), nil, ^{ w.open(pl); });
+        add(pl.on ? SS(@"Выключить", @"Switch off") : SS(@"Включить", @"Switch on"), nil, ^{ chain_entry *x = w.entry(); if (w.willChange) w.willChange(); x->plug[idx].on = !x->plug[idx].on; w.changed(); [w setNeedsDisplay:YES]; });
+        [m addItem:NSMenuItem.separatorItem];
+        add(SS(@"Копировать", @"Copy"), @"c", ^{ [w copyPlug:idx]; });
+        add(SS(@"Вырезать", @"Cut"), @"x", ^{ [w copyPlug:idx]; [w removePlug:idx]; });
+        add(SS(@"Дублировать", @"Duplicate"), @"d", ^{ [w duplicatePlug:idx]; }).enabled = !full;
+    }
+    if (i >= 0 && seq[i].kind != 2) {
+        if (m.numberOfItems) [m addItem:NSMenuItem.separatorItem];
+        add([NSString stringWithFormat:SS(@"Вставить перед «%@»", @"Paste before “%@”"), [self title:seq[i] entry:e]], nil, ^{ [w pasteAt:i]; }).enabled = gHasClip && !full;
+        add([NSString stringWithFormat:SS(@"Вставить после «%@»", @"Paste after “%@”"), [self title:seq[i] entry:e]], seq[i].kind == 1 ? @"v" : nil, ^{ [w pasteAt:i + 1]; }).enabled = gHasClip && !full;
+    } else {
+        add(SS(@"Вставить в конец цепочки", @"Paste at the end of the chain"), @"v", ^{ [w pasteAt:[w endPlace]]; }).enabled = gHasClip && !full;
+    }
+    if (i >= 0 && seq[i].kind == 1) { [m addItem:NSMenuItem.separatorItem]; int idx = seq[i].idx; add(SS(@"Удалить", @"Remove"), nil, ^{ [w removePlug:idx]; }); }
+    if (clip) { [m addItem:NSMenuItem.separatorItem]; [m addItemWithTitle:[NSString stringWithFormat:SS(@"В буфере: %@", @"Copied: %@"), clip] action:nil keyEquivalent:@""].enabled = NO; }
+    if (full) [m addItemWithTitle:[NSString stringWithFormat:SS(@"В цепочке уже %d плагинов — больше нельзя", @"The chain already has %d plugins: no more fit"), CHAIN_PLUGS] action:nil keyEquivalent:@""].enabled = NO;
+    (void)n;
+    return m;
+}
+- (void)menuAct:(NSMenuItem *)it { void (^act)(void) = it.representedObject; if (act) act(); }
 @end
 
 @interface MKSidebar : NSView
@@ -3289,11 +3790,18 @@ static void PlugMove(chain_entry *e, int from, int to) {
                  withAttributes:@{NSFontAttributeName: F(10.5, [row[@"live"] boolValue] ? NSFontWeightSemibold : NSFontWeightRegular),
                                   NSForegroundColorAttributeName: [row[@"live"] boolValue] ? RGB(0xf3dca0, 1) : kDim, NSParagraphStyleAttributeName: ps}];
         int fx = [row[@"fx"] intValue];
-        if (fx) {
+        if ([row[@"badge"] length]) {                                  // an update: the new version, lit
+            NSString *bt = [@"↑ " stringByAppendingString:row[@"badge"]];
+            CGFloat bw = ceil([bt sizeWithAttributes:@{NSFontAttributeName: FM(9.5, NSFontWeightSemibold)}].width) + 10;
+            NSRect br = NSMakeRect(NSMaxX(rr) - 8 - bw, y + 7, bw, 15);
+            NSBezierPath *bp = [NSBezierPath bezierPathWithRoundedRect:br xRadius:4 yRadius:4];
+            [RGB(0xf7d58a, 0.9) setFill]; [bp fill];
+            TextMid(bt, NSMidX(br), NSMidY(br), FM(9.5, NSFontWeightSemibold), RGB(0x2a2418, 1), 1, 0);
+        } else if (fx) {
             NSRect br = NSMakeRect(NSMaxX(rr) - 46, y + 7, 38, 15);
             NSBezierPath *bp = [NSBezierPath bezierPathWithRoundedRect:br xRadius:4 yRadius:4];
             [RGB(0x4d4630, 1) setStroke]; [bp stroke];
-            Text([NSString stringWithFormat:@"%d fx", fx], NSMakePoint(NSMidX(br), y + 8), FM(9.5, NSFontWeightSemibold), kGold, 1, 0);
+            TextMid([NSString stringWithFormat:@"%d fx", fx], NSMidX(br), NSMidY(br), FM(9.5, NSFontWeightSemibold), kGold, 1, 0);
         }
         float lv = [self.levels[row[@"key"]] floatValue];
         for (int s = 0; s < 8; s++) {                                    // small LED level
@@ -3445,6 +3953,8 @@ static void Row(NSArray<NSView *> *views, CGFloat x0, CGFloat x1, CGFloat yTop) 
 @property (strong) MKMeter *bigIn;
 @property (strong) NSTextField *recTime, *inNote, *monNote, *recNote, *appsNote, *routeLabel;
 @property (strong) MKPush *filesBtn, *resetAppsBtn, *scopeBtn, *webBtn, *updBtn;
+@property (strong) NSTextField *updNote;                          // under the update button: a new version and what is new in it
+@property BOOL updQuiet;                                          // the check was the window's own: a failure is not shown
 @property (strong) NSMutableDictionary<NSString *, NSNumber *> *pendingCfg;
 @property int loopChannel;
 @property (strong) MKKnob *volKnob;
@@ -3456,7 +3966,24 @@ static void Row(NSArray<NSView *> *views, CGFloat x0, CGFloat x1, CGFloat yTop) 
 - (void)openPlug:(chain_plug)pl;
 @end
 
+// A level readout that reads like a meter's peak display: it holds the peak for a second, changes at most four
+// times a second, and goes to "−∞" only after 1.5 s of real silence (it used to flip between a number and "—"
+// many times a second at the edge of silence, so the text kept changing its width).
+typedef struct { float peak; double peakT, shownT, quietT; NSString *text; } ReadoutHold;
+static NSString *Readout(ReadoutHold *h, float db, BOOL live, double now) {
+    if (!live) db = -200;
+    if (db > -90) h->quietT = 0; else if (!h->quietT) h->quietT = now;
+    if (db >= h->peak || now - h->peakT > 1.0) { h->peak = db; h->peakT = now; }
+    if (h->text && now - h->shownT < 0.25) return h->text;
+    BOOL silent = h->quietT && now - h->quietT > 1.5;
+    float v = fmaxf(h->peak, -89.9f);
+    h->text = silent || h->peak <= -120 ? @"−∞ dB" : [NSString stringWithFormat:@"%+.1f dB", v];
+    h->shownT = now;
+    return h->text;
+}
+
 @implementation MonaSettings {
+    ReadoutHold _inHold, _outHold; NSString *_inVal, *_outVal;
     chain_file _f;
     int64_t _mtime;
     BOOL _dirty; double _lastFlush, _lastPoll, _lastList;
@@ -3506,7 +4033,7 @@ typedef struct { char target[256]; chain_entry e; } UndoStep;
     *[self E] = st->e;
     [self E]->p.eq_solo = 0;
     _dirty = YES; [self flush]; [self sync];
-    [self.plugs setNeedsDisplay:YES];
+    [self.plugs setNeedsDisplay:YES]; [self.chain setNeedsDisplay:YES];
     [self updateHistoryButtons];
 }
 // MONA_SELFTEST=1: history, presets and plugin order, run against the real window code (scratch HOME only).
@@ -3529,6 +4056,145 @@ typedef struct { char target[256]; chain_entry e; } UndoStep;
     if ([v isKindOfClass:[NSButton class]] || [v isKindOfClass:[NSPopUpButton class]] || [v isKindOfClass:[MKSeg class]] || [v isKindOfClass:[MKLed class]] || [v isKindOfClass:[MKPush class]] || [v isKindOfClass:[MKMeter class]])
         [out addObject:v];
     for (NSView *c in v.subviews) [self collectControls:c into:out];
+}
+// Everything you can click: knobs, lamps, buttons, segments, lists, the EQ display, the plugin row, the sidebar.
+- (void)collectClickables:(NSView *)v into:(NSMutableArray *)out {
+    if (v.hidden || v.alphaValue < 0.05 || v.frame.size.width < 2 || v.frame.size.height < 2) return;
+    for (Class c in @[[MKKnob class], [MKLed class], [MKSeg class], [MKPick class], [MKHold class], [MKPush class], [MKBandPop class],
+                      [NSButton class], [NSPopUpButton class], [MKEQ class], [MKPlugs class], [MKChain class], [MKSidebar class]])
+        if ([v isKindOfClass:c]) { [out addObject:v]; if (![v isKindOfClass:[MKEQ class]]) return; break; }   // the EQ display holds its own controls
+    for (NSView *c in v.subviews) [self collectClickables:c into:out];
+}
+// A click in the middle of a control (and near both ends of a wide one) must reach that control, not a view on top of it.
+static int gHitChecked;
+- (int)hitCheckNamed:(NSString *)name {
+    NSView *root = self.window.contentView; int bad = 0;
+    NSMutableArray<NSView *> *cs = [NSMutableArray array]; [self collectClickables:root into:cs];
+    gHitChecked += (int)cs.count;
+    for (NSView *v in cs) {
+        NSRect b = v.bounds;
+        if ([v isKindOfClass:[MKPlugs class]] && ((MKPlugs *)v).hintEnd > 0) b.size.width = ((MKPlugs *)v).hintEnd;   // its right end belongs to the app's switches
+        NSMutableArray *pts = [NSMutableArray arrayWithObject:[NSValue valueWithPoint:NSMakePoint(NSMidX(b), NSMidY(b))]];
+        if ([v isKindOfClass:[MKChain class]]) { [pts removeAllObjects]; b = NSMakeRect(0, 4, b.size.width, 30); [pts addObject:[NSValue valueWithPoint:NSMakePoint(NSMidX(b), NSMidY(b))]]; }   // its first line (the second ends at the app switches)
+        if (b.size.width > 60 && ![v isKindOfClass:[MKKnob class]])
+            for (NSNumber *f in @[@0.12, @0.88]) [pts addObject:[NSValue valueWithPoint:NSMakePoint(NSMinX(b) + b.size.width * f.doubleValue, NSMidY(b))]];
+        for (NSValue *pv in pts) {
+            NSPoint inRoot = [root.superview convertPoint:pv.pointValue fromView:v];
+            if (!NSPointInRect([root convertPoint:inRoot fromView:root.superview], root.visibleRect)) continue;   // scrolled away
+            NSView *h = [root hitTest:inRoot];
+            if (h == v || [h isDescendantOf:v]) continue;
+            NSString *vn = [v isKindOfClass:[MKLed class]] ? ((MKLed *)v).title : [v isKindOfClass:[MKKnob class]] ? ((MKKnob *)v).key : [v isKindOfClass:[MKPush class]] ? ((MKPush *)v).label : @"";
+            printf("  [%s] click does not reach %s \"%s\": %s is on top\n", name.UTF8String, NSStringFromClass(v.class).UTF8String, vn.UTF8String, NSStringFromClass(h.class).UTF8String ?: "nothing");
+            bad++; break;
+        }
+    }
+    return bad;
+}
+// ---- evenness: what is drawn inside a control sits on the control's middle line.
+// A view is drawn alone (at 4x) into a bitmap; in a region, the "ink" (pixels brighter than halfway between the
+// region's darkest and brightest) is counted per row: see below for top and bottom. Returns NAN when there is no ink.
+static double InkMidY(NSBitmapImageRep *rep, NSView *v, NSRect r) {
+    CGFloat sc = rep.pixelsHigh / v.bounds.size.height;
+    if (!v.isFlipped) r.origin.y = v.bounds.size.height - NSMaxY(r);
+    int x0 = (int)floor(NSMinX(r) * sc), x1 = (int)ceil(NSMaxX(r) * sc), y0 = (int)floor(NSMinY(r) * sc), y1 = (int)ceil(NSMaxY(r) * sc);
+    x0 = MAX(0, x0); y0 = MAX(0, y0); x1 = MIN((int)rep.pixelsWide, x1); y1 = MIN((int)rep.pixelsHigh, y1);
+    if (x1 - x0 < 2 || y1 - y0 < 2) return NAN;
+    double lo = 1, hi = 0;
+    NSMutableData *lum = [NSMutableData dataWithLength:sizeof(double) * (size_t)((x1 - x0) * (y1 - y0))]; double *L = lum.mutableBytes;
+    for (int y = y0; y < y1; y++) for (int x = x0; x < x1; x++) {
+        NSUInteger px[4] = {0}; [rep getPixel:px atX:x y:y];
+        double l = (0.3 * px[0] + 0.59 * px[1] + 0.11 * px[2]) / 255.0;
+        L[(y - y0) * (x1 - x0) + (x - x0)] = l; lo = MIN(lo, l); hi = MAX(hi, l);
+    }
+    if (hi - lo < 0.18) return NAN;
+    double th = lo + 0.5 * (hi - lo); int cnt[4096] = {0}, mx = 0;
+    for (int y = y0; y < y1 && y - y0 < 4096; y++) { for (int x = x0; x < x1; x++) if (L[(y - y0) * (x1 - x0) + (x - x0)] > th) cnt[y - y0]++; mx = MAX(mx, cnt[y - y0]); }
+    // top: the first row with some ink (capitals and tall letters); bottom: the last dense row (the baseline, not
+    // the thin descenders of g, p, y). For text that is its capital height; for a lamp or a × the shape itself.
+    int f = -1, l = -1;
+    for (int y = 0; y < y1 - y0 && y < 4096; y++) { if (f < 0 && cnt[y] >= MAX(1, 0.12 * mx)) f = y; if (cnt[y] >= MAX(1, 0.3 * mx)) l = y; }
+    if (f < 0) return NAN;
+    double c = (y0 + (f + l + 1) / 2.0) / sc;
+    return v.isFlipped ? c : v.bounds.size.height - c;
+}
+static int gInkChecked;
+- (void)collectInk:(NSView *)v into:(NSMutableArray *)out {
+    if (v.hidden || v.alphaValue < 0.05 || v.frame.size.width < 2) return;
+    for (Class c in @[[MKPush class], [MKSeg class], [MKLed class], [MKChain class], [MKPick class], [MKHold class]]) if ([v isKindOfClass:c]) { [out addObject:v]; return; }
+    if ([v isKindOfClass:[MKPanel class]]) [out addObject:v];          // its header row, then what is inside
+    for (NSView *c in v.subviews) [self collectInk:c into:out];
+}
+- (int)inkCheckNamed:(NSString *)name {
+    NSMutableArray<NSView *> *vs = [NSMutableArray array]; [self collectInk:self.window.contentView into:vs];
+    int bad = 0;
+    for (NSView *v in vs) {
+        NSSize bs = v.bounds.size;                                      // drawn at 4x: quarter-point steps, not whole pixels
+        NSBitmapImageRep *rep = [[NSBitmapImageRep alloc] initWithBitmapDataPlanes:NULL pixelsWide:(NSInteger)ceil(bs.width * 4) pixelsHigh:(NSInteger)ceil(bs.height * 4)
+                                                                     bitsPerSample:8 samplesPerPixel:4 hasAlpha:YES isPlanar:NO colorSpaceName:NSDeviceRGBColorSpace bytesPerRow:0 bitsPerPixel:0];
+        rep.size = bs;
+        [v cacheDisplayInRect:v.bounds toBitmapImageRep:rep];
+        NSMutableArray *parts = [NSMutableArray array];            // {what, region, the middle line it must sit on}
+        void (^part)(NSString *, NSRect, CGFloat) = ^(NSString *w, NSRect r, CGFloat mid) { [parts addObject:@[w, [NSValue valueWithRect:r], @(mid)]]; };
+        NSRect b = v.bounds; CGFloat tol = 0.5;
+        if ([v isKindOfClass:[MKPush class]]) {
+            NSRect in = NSInsetRect(b, 1, 1.5);
+            part(((MKPush *)v).label, NSMakeRect(in.origin.x + 4, in.origin.y + 2.5, in.size.width - 8, in.size.height - 5.5), NSMidY(in));
+        } else if ([v isKindOfClass:[MKSeg class]]) {
+            MKSeg *sg = (MKSeg *)v;
+            for (NSUInteger i = 0; i < sg.titles.count; i++) { NSRect sr = NSInsetRect([sg seg:i], 4, 3.5); part(sg.titles[i], sr, NSMidY(b)); }
+        } else if ([v isKindOfClass:[MKLed class]]) {
+            MKLed *ld = (MKLed *)v; CGFloat cy = v.isFlipped ? 10 : b.size.height - 10;
+            if (ld.title.length || ld.stateText) part([@"lamp label " stringByAppendingString:ld.title ?: @""], NSMakeRect(22, 0, b.size.width - 22, b.size.height), cy);
+        } else if ([v isKindOfClass:[MKPick class]] || [v isKindOfClass:[MKHold class]]) {
+            part(NSStringFromClass(v.class), NSInsetRect(b, 4, 3), NSMidY(b));
+        } else if ([v isKindOfClass:[MKPanel class]]) {
+            // the header row: the ON lamp, the printed title and every button or lamp on that row share one line
+            MKPanel *pn = (MKPanel *)v; if (!pn.title.length) continue;
+            CGFloat line = pn.power ? NSMinY(pn.power.frame) + 10 : NAN, tx = pn.power ? NSMaxX(pn.power.frame) + 10 : 24;
+            CGFloat tw = [Silk(pn.title) sizeWithAttributes:@{NSFontAttributeName: F(11, NSFontWeightSemibold), NSKernAttributeName: @0.9}].width;
+            if (isnan(line)) {                                          // no lamp: the title's own line is the row's
+                for (NSView *sv in pn.subviews) sv.hidden = YES;       // measure the title alone
+                NSBitmapImageRep *r2 = [pn bitmapImageRepForCachingDisplayInRect:pn.bounds]; [pn cacheDisplayInRect:pn.bounds toBitmapImageRep:r2];
+                for (NSView *sv in pn.subviews) sv.hidden = NO;
+                line = InkMidY(r2, pn, NSMakeRect(tx, 4, tw, 24));
+                if (isnan(line)) continue;
+            } else part([pn.title stringByAppendingString:@" title"], NSMakeRect(tx, 4, tw, 26), line);
+            for (NSView *sv in pn.subviews) {
+                if (sv.hidden || sv == pn.power || NSMinY(sv.frame) > 24 || NSMaxY(sv.frame) < 14) continue;
+                CGFloat m = [sv isKindOfClass:[MKLed class]] ? NSMinY(sv.frame) + 10 : NSMidY(sv.frame);
+                if (![sv isKindOfClass:[MKLed class]] && ![sv isKindOfClass:[MKPush class]] && ![sv isKindOfClass:[MKPick class]]) continue;
+                if (fabs(m - line) > 0.5) {
+                    NSString *nm = [sv isKindOfClass:[MKPush class]] ? ((MKPush *)sv).label : [sv isKindOfClass:[MKLed class]] ? ((MKLed *)sv).title : @"menu";
+                    printf("  [%s] not level: \"%s\" in the %s header sits %+.1f pt off its line\n", name.UTF8String, nm.UTF8String, pn.title.UTF8String, m - line);
+                    bad++;
+                }
+                gInkChecked++;
+            }
+        } else if ([v isKindOfClass:[MKChain class]]) {
+            MKChain *ch = (MKChain *)v; chain_entry *e = ch.entry ? ch.entry() : NULL; if (!e) continue;
+            FlowItem seq[CHAIN_STAGES + CHAIN_PLUGS + 1]; int n = [ch sequence:seq entry:e];
+            NSArray<NSValue *> *rs = [ch layout:seq n:n entry:e];
+            for (NSUInteger i = 0; i < rs.count; i++) {
+                NSRect c = rs[i].rectValue; NSString *t = [ch title:seq[i] entry:e]; CGFloat m = NSMidY(c);
+                if (seq[i].kind == 2) { part(@"+ PLUGIN", NSInsetRect(c, 6, 4), m); continue; }
+                part([t stringByAppendingString:@" lamp"], NSMakeRect(c.origin.x + 8, m - 6, 12, 12), m);
+                CGFloat tx = c.origin.x + 23;
+                if (seq[i].kind == 1) { part([t stringByAppendingString:@" AU badge"], NSMakeRect(tx + 3, c.origin.y + 9, 15, c.size.height - 18), m); tx += 27; }
+                part(t, NSMakeRect(tx, c.origin.y + 4, NSMaxX(c) - tx - (seq[i].kind == 1 ? 22 : 8), c.size.height - 8), m);
+                if (seq[i].kind == 1) part([t stringByAppendingString:@" ×"], NSMakeRect(NSMaxX(c) - 18, c.origin.y + 4, 14, c.size.height - 8), m);
+                if (i + 1 < rs.count && NSMinY(rs[i + 1].rectValue) == NSMinY(c))
+                    part(@"›", NSMakeRect(NSMaxX(c) + 2, c.origin.y + 4, NSMinX(rs[i + 1].rectValue) - NSMaxX(c) - 4, c.size.height - 8), m);
+            }
+        }
+        for (NSArray *pt in parts) {
+            gInkChecked++;
+            double y = InkMidY(rep, v, [pt[1] rectValue]), want = [pt[2] doubleValue];
+            if (isnan(y) || fabs(y - want) <= tol) continue;
+            printf("  [%s] not level: \"%s\" in %s sits %+.1f pt off its middle line\n", name.UTF8String, [pt[0] UTF8String], NSStringFromClass(v.class).UTF8String, y - want);
+            bad++;
+        }
+    }
+    return bad;
 }
 - (int)layoutCheckNamed:(NSString *)name {
     NSView *root = self.window.contentView;
@@ -3587,9 +4253,13 @@ typedef struct { char target[256]; chain_entry e; } UndoStep;
                 [self showTab:tab];
                 NSString *name = [NSString stringWithFormat:@"%@ %@x%@ fx%d", [t isEqual:@"voice"] || [t isEqual:@"setup"] ? t : @"app", sz[0], sz[1], tab];
                 bad += [self layoutCheckNamed:name];
+                bad += [self hitCheckNamed:name];
+                if (tab == 0) bad += [self inkCheckNamed:name];
             }
         }
     }
+    printf("clicks checked on %d controls (all pages, sizes and effect tabs)\n", gHitChecked);
+    printf("evenness checked on %d labels, lamps and marks\n", gInkChecked);
     printf("%s (%d)\n", bad ? "layout problems found" : "layout clean", bad);
     return bad == 0;
 }
@@ -3715,10 +4385,59 @@ typedef struct { char target[256]; chain_entry e; } UndoStep;
             [self pick:@"voice"];
         }
     }
+    {   // the chain: drag Reverb to the front, a plugin in front of the EQ; undo puts both back
+        chain_entry *ce = [self E]; ce->nplug = 1; ce->plug[0] = (chain_plug){0x200, 'aufx', 'dely', 'appl', 1, CHAIN_STAGES};
+        for (int i = 0; i < CHAIN_STAGES; i++) ce->p.ord[i] = i;
+        [self plugsChanged]; [self.chain layout]; [self.chain display];
+        FlowItem sq[CHAIN_STAGES + CHAIN_PLUGS + 1]; int n = [self.chain sequence:sq entry:ce];
+        int rev = -1; for (int i = 0; i < n; i++) if (sq[i].kind == 0 && sq[i].idx == ST_REV) rev = i;
+        [self.chain moveItem:rev to:0];
+        ce = [self E]; BOOL revFirst = (int)lroundf(ce->p.ord[0]) == ST_REV && (int)lroundf(ce->p.ord[1]) == ST_GATE;
+        n = [self.chain sequence:sq entry:ce];
+        int pl = -1, eqAt = -1; for (int i = 0; i < n; i++) { if (sq[i].kind == 1) pl = i; if (sq[i].kind == 0 && sq[i].idx == ST_EQ) eqAt = i; }
+        [self.chain moveItem:pl to:eqAt];
+        ce = [self E]; BOOL plBeforeEq = ce->plug[0].pos == 4;            // Reverb, Gate, Pitch, HPF, then the plugin, then EQ
+        char m1[160]; snprintf(m1, sizeof m1, "chain: Reverb dragged to the front (%d), plugin before the EQ (place %d)", revFirst, ce->plug[0].pos);
+        CHECK(revFirst && plBeforeEq, m1);
+        [self undo:nil]; [self undo:nil]; ce = [self E];
+        BOOL back = ce->plug[0].pos == CHAIN_STAGES; for (int i = 0; i < CHAIN_STAGES; i++) if ((int)lroundf(ce->p.ord[i]) != i) back = NO;
+        CHECK(back, "chain: undo brings back the default order and the plugin at the end");
+        // two plugins; the first is carried from the front onto "+ PLUGIN": it lands last, after the other one
+        ce->nplug = 2; ce->plug[0] = (chain_plug){0x201, 'aufx', 'dely', 'appl', 1, 0}; ce->plug[1] = (chain_plug){0x202, 'aufx', 'dely', 'appl', 1, CHAIN_STAGES};
+        [self plugsChanged];
+        n = [self.chain sequence:sq entry:ce];
+        NSRect add = [self.chain rectOf:n - 1];
+        [self.chain testDrag:0 to:NSMakePoint(NSMidX(add), NSMidY(add))]; [self.chain testRelease];
+        ce = [self E]; n = [self.chain sequence:sq entry:ce];
+        BOOL atEnd = ce->plug[1].id == 0x201 && ce->plug[1].pos == CHAIN_STAGES && sq[n - 2].kind == 1 && sq[n - 2].idx == 1;
+        CHECK(atEnd, "chain: a plugin dropped on \"+ PLUGIN\" goes to the very end");
+        ce = [self E]; ce->nplug = 0; [self plugsChanged];
+
+        // copy a plugin with its state, paste it at the front of the chain; duplicate it; ⌘V pastes after the selected one
+        ce->nplug = 1; ce->plug[0] = (chain_plug){0x301, 'aufx', 'dely', 'appl', 0, 5};
+        [@"<plist>copied</plist>" writeToFile:PluginStatePath(0x301) atomically:YES encoding:NSUTF8StringEncoding error:nil];
+        [self plugsChanged];
+        [self.chain copyPlug:0];
+        [self.chain pasteAt:0]; ce = [self E];
+        n = [self.chain sequence:sq entry:ce];
+        uint32_t nid = sq[0].kind == 1 ? ce->plug[sq[0].idx].id : 0;
+        NSString *st = nid ? [NSString stringWithContentsOfFile:PluginStatePath(nid) encoding:NSUTF8StringEncoding error:nil] : nil;
+        CHECK(ce->nplug == 2 && nid && nid != 0x301 && [st isEqual:@"<plist>copied</plist>"] && ce->plug[sq[0].idx].on == 0,
+              "plugins: a copy pasted at the front, with its state under a new id and switched off like the original");
+        [self.chain duplicatePlug:sq[0].idx]; ce = [self E]; n = [self.chain sequence:sq entry:ce];
+        CHECK(ce->nplug == 3 && sq[0].kind == 1 && sq[1].kind == 1 && ce->plug[sq[1].idx].id == self.chain.selected, "plugins: Duplicate puts the copy right after it");
+        NSEvent *cv = [NSEvent keyEventWithType:NSEventTypeKeyDown location:NSZeroPoint modifierFlags:NSEventModifierFlagCommand timestamp:0 windowNumber:self.window.windowNumber
+                                        context:nil characters:@"м" charactersIgnoringModifiers:@"м" isARepeat:NO keyCode:9];   // ⌘V, Russian layout
+        BOOL took = [self.chain key:cv]; ce = [self E]; n = [self.chain sequence:sq entry:ce];
+        CHECK(took && ce->nplug == 4 && sq[2].kind == 1 && ce->plug[sq[2].idx].id == self.chain.selected, "plugins: ⌘V (any layout) pastes after the selected plugin");
+        for (int k = 0; k < 3; k++) [self undo:nil];
+        ce = [self E]; CHECK(ce->nplug == 1 && ce->plug[0].id == 0x301, "plugins: undo takes the pasted copies away");
+        ce->nplug = 0; [self plugsChanged];
+    }
     // presets
     chain_entry *e = [self E];
     e->nplug = 3;
-    for (int i = 0; i < 3; i++) { e->plug[i] = (chain_plug){0x100 + (uint32_t)i, 'aufx', 'dely', 'appl', 1}; }
+    for (int i = 0; i < 3; i++) { e->plug[i] = (chain_plug){0x100 + (uint32_t)i, 'aufx', 'dely', 'appl', 1, CHAIN_STAGES}; }
     [@"<plist>x</plist>" writeToFile:PluginStatePath(0x101) atomically:YES encoding:NSUTF8StringEncoding error:nil];
     [self P]->comp_thr = -33;
     [self writePreset:@"Test preset"];
@@ -4323,7 +5042,7 @@ static NSString *KnobHelp(NSString *key) {
     __weak MonaSettings *ws = self;
     self.keyMonitor = [NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskKeyDown handler:^NSEvent *(NSEvent *e) {
         MonaSettings *me = ws;
-        return me && e.window == me.window && [me historyKey:e] ? nil : e;
+        return me && e.window == me.window && ([me historyKey:e] || [me.chain key:e]) ? nil : e;
     }];
     self.bypass = [self led:@"on" title:@"Processing" in:self.root]; self.bypass.stateText = YES;
     self.toMic = [[MKLed alloc] initKey:@"" title:@"To mic"]; self.toMic.stateText = YES;    // app page: send this app into the Mona mic
@@ -4338,6 +5057,7 @@ static NSString *KnobHelp(NSString *key) {
     self.muteLed.toolTip = @"Заглушить программу в колонках или наушниках Мака (в микрофон звук идёт как прежде)";
     self.inMeter = [MKMeter new]; self.outMeter = [MKMeter new];
     [self.root addSubview:self.inMeter]; [self.root addSubview:self.outMeter];
+    self.inMeter.scale = self.outMeter.scale = YES;
     self.inLabel = [NSTextField labelWithString:@""]; self.outLabel = [NSTextField labelWithString:@""];
     for (NSTextField *t in @[self.inLabel, self.outLabel]) { t.font = FM(9.5, NSFontWeightSemibold); t.textColor = kDim; [self.root addSubview:t]; }
     self.outKnob = [self knob:@"out.db" title:@"Output" unit:U_DB dia:28 in:self.root]; self.outKnob.alwaysValue = YES;
@@ -4352,7 +5072,7 @@ static NSString *KnobHelp(NSString *key) {
 
     // chain strip
     self.chain = [MKChain new];
-    self.chain.params = ^chain_params *{ return [w P]; };
+    self.chain.entry = ^chain_entry *{ return [w E]; };
     self.chain.toggle = ^(NSString *k, float v) { [w set:k value:v]; };
     self.chain.section = ^(NSString *k, BOOL on) { [w section:k on:on]; };
     self.chain.select = ^(int tab) { [w showTab:tab]; };
@@ -4366,7 +5086,11 @@ static NSString *KnobHelp(NSString *key) {
     self.plugs.removed = ^(uint32_t pid) {
         MKPlugEditor *ed = w.editors[@(pid)]; [ed.window close];   // its state file stays: undo brings it back as it was
     };
-    [self.root addSubview:self.plugs];
+    [self.root addSubview:self.plugs]; self.plugs.hidden = YES;        // its chips now live in the chain; it keeps the plugin menu
+    self.chain.plugs = self.plugs;
+    self.chain.willChange = self.plugs.willChange; self.chain.changed = self.plugs.changed;
+    self.chain.open = self.plugs.open; self.chain.removed = self.plugs.removed;
+    self.chain.flushPlug = ^(uint32_t pid) { MKPlugEditor *ed = w.editors[@(pid)]; [ed saveState]; };
 
     // EQ
     self.eqPanel = [self panel:@"Equalizer" sub:nil power:@"eq"];
@@ -4540,7 +5264,7 @@ static NSString *KnobHelp(NSString *key) {
 
     self.fxPower = [self led:@"reverb.on" title:nil in:self.fxPanel]; self.fxPower.stateText = YES;
     [self.fxPower setFrameOrigin:NSMakePoint(18, 10)]; self.fxPanel.power = self.fxPower;   // in the header like every panel's ON; it switches the open tab's effect
-    self.chain.toolTip = SS(@"Щелчок по ступени — вкл./выкл.", @"Click a stage to switch it on or off");
+    // the chain makes its own tooltips, one per chip
     self.plugs.toolTip = SS(@"Лампа — вкл./выкл. · имя — окно плагина · × — убрать", @"Lamp = on/off · name = plugin window · × = remove");
 
     // spectrum analyser
@@ -4976,7 +5700,14 @@ static BOOL ABKey(const chain_key *k) { return (!strncmp(k->key, "eq", 2) || !st
     }
     if (mona_update_repo()) {                                           // updates from GitHub releases (update.m), same state as the menu's line
         self.updBtn = [[MKPush alloc] initWithLabel:@"CHECK FOR UPDATES"]; [self.toolsPanel addSubview:self.updBtn];
-        self.updBtn.pressed = ^{ if (mona_update_state() == MonaUpdateAvailable) mona_update_install(); else mona_update_check(); };
+        self.updBtn.pressed = ^{ w.updQuiet = NO; if (mona_update_state() == MonaUpdateAvailable) mona_update_install(); else mona_update_check(); };
+        self.updNote = [self note:@"" in:self.toolsPanel];
+        // The window asks GitHub itself when it opens, then every 12 hours (the menu bar app does the same on its own):
+        // a new version shows here and in the sidebar without pressing anything. Not in tests and pictures.
+        if (getenv("MONA_UPDATE_API") || (!getenv("MONA_SNAPSHOT") && !getenv("MONA_SELFTEST") && !getenv("MONA_LAYOUTCHECK") && !getenv("MONA_NO_UPDATE_CHECK"))) {   // tests: a local release file
+            self.updQuiet = YES; mona_update_check();
+            [NSTimer scheduledTimerWithTimeInterval:12 * 3600 repeats:YES block:^(NSTimer *t) { (void)t; if (mona_update_state() != MonaUpdateAvailable) { w.updQuiet = YES; mona_update_check(); } }];
+        }
         [[NSNotificationCenter defaultCenter] addObserverForName:MonaUpdateChanged object:nil queue:[NSOperationQueue mainQueue]
                                                       usingBlock:^(NSNotification *n) { (void)n; [w syncUpdate]; }];
         [self syncUpdate];
@@ -5099,6 +5830,11 @@ static NSString *ChanName(NSString *uid, int c) {
     self.setupView.frame = area;
     CGFloat W = area.size.width, H = area.size.height, gap = 14;
     CGFloat r1 = MIN(232, floor((H - gap) * 0.56)), r2 = MIN(168, H - gap - r1), inW = floor(W * 0.6), thirdW = floor((W - 2 * gap) / 3);
+    if (self.updNote.stringValue.length) {                             // an update's "what's new": the row grows to show it (there is room below)
+        CGFloat nw = W - 2 * (thirdW + gap) - 48;
+        CGFloat nh = ceil([self.updNote.cell cellSizeForBounds:NSMakeRect(0, 0, nw, 1e4)].height);
+        r2 = MIN(MAX(r2, 104 + nh + 16), H - gap - r1);
+    }
     self.inPanel.frame = NSMakeRect(0, 0, inW, r1);
     self.monPanel.frame = NSMakeRect(inW + gap, 0, W - inW - gap, r1);
     self.recPanel.frame = NSMakeRect(0, r1 + gap, thirdW, r2);
@@ -5135,6 +5871,7 @@ static NSString *ChanName(NSString *uid, int c) {
     [self.scopeBtn setFrameOrigin:NSMakePoint(22, 46)];
     if (self.webBtn) [self.webBtn setFrameOrigin:NSMakePoint(NSMaxX(self.scopeBtn.frame) + 14, 46)];
     if (self.updBtn) [self.updBtn setFrameOrigin:NSMakePoint(22, 76)];
+    if (self.updNote) self.updNote.frame = NSMakeRect(24, 104, thirdW - 48, MAX(16, r2 - 104 - 14));
 }
 // The update button says where it is: check / update to X / downloading / installing / up to date / failed (tooltip: why).
 - (void)syncUpdate {
@@ -5149,6 +5886,23 @@ static NSString *ChanName(NSString *uid, int c) {
     case MonaUpdateFailed: t = @"UPDATE FAILED · RETRY"; break;
     default: t = @"CHECK FOR UPDATES"; break;
     }
+    if (mona_update_state() == MonaUpdateFailed && self.updQuiet) t = @"CHECK FOR UPDATES";   // its own check failed (offline): nothing to retry yet
+    NSString *note = @"";
+    if (mona_update_state() == MonaUpdateAvailable || mona_update_state() == MonaUpdateDownloading || mona_update_state() == MonaUpdateInstalling) {
+        note = [NSString stringWithFormat:SS(@"Вышла Mona %@ (у тебя %@). Кнопка выше скачает её с GitHub, проверит и установит — macOS спросит пароль.",
+                                             @"Mona %@ is out (you have %@). The button above downloads it from GitHub, verifies and installs it; macOS asks for the password."), v, mona_update_current()];
+        NSString *n = mona_update_notes();
+        if (n.length) {
+            NSArray *pts = [n componentsSeparatedByString:@"\n"]; NSMutableString *m = [NSMutableString stringWithFormat:@"%@\n\n%@", note, SS(@"Что нового:", @"What's new:")];
+            for (NSUInteger i = 0; i < pts.count; i++) [m appendFormat:@"\n• %@", pts[i]];
+            note = m;
+        }
+    } else if (mona_update_state() == MonaUpdateFailed && !self.updQuiet) note = mona_update_error() ?: @"";
+    if (self.updNote && ![self.updNote.stringValue isEqual:note]) {
+        self.updNote.stringValue = note; self.updNote.toolTip = note.length ? note : nil;
+        if (self.setupView && !self.setupView.hidden) [self layout];   // the row's height follows the note
+    }
+    [self updateSideBadges];
     self.updBtn.label = t; self.updBtn.lit = mona_update_state() == MonaUpdateAvailable;
     NSFont *f = F(8.5, NSFontWeightBold);
     [self.updBtn setFrameSize:NSMakeSize(ceil([t sizeWithAttributes:@{NSFontAttributeName: f, NSKernAttributeName: @0.8}].width) + 14, 18)];
@@ -5181,6 +5935,16 @@ static NSString *ChanName(NSString *uid, int c) {
     self.vu.caption = m == 0 ? @"GAIN REDUCTION" : @"OUTPUT";
 }
 
+// The level readouts over the header meters; a narrow meter says IN / OUT instead, so the number is never cut.
+- (void)showReadouts {
+    NSString *iv = _inVal ?: @"−∞ dB", *ov = _outVal ?: @"−∞ dB";
+    NSString *it = [@"INPUT  " stringByAppendingString:iv], *ot = [@"OUTPUT  " stringByAppendingString:ov];
+    NSDictionary *fa = @{NSFontAttributeName: self.inLabel.font};
+    if ([it sizeWithAttributes:fa].width > self.inLabel.frame.size.width - 4) it = [@"IN  " stringByAppendingString:iv];
+    if ([ot sizeWithAttributes:fa].width > self.outLabel.frame.size.width - 4) ot = [@"OUT  " stringByAppendingString:ov];
+    if (![self.inLabel.stringValue isEqual:it]) self.inLabel.stringValue = it;
+    if (![self.outLabel.stringValue isEqual:ot]) self.outLabel.stringValue = ot;
+}
 - (void)layout {
     NSSize S = self.root.bounds.size;
     if (S.width < 100) return;
@@ -5218,8 +5982,9 @@ static NSString *ChanName(NSString *uid, int c) {
         [self.volKnob setFrameOrigin:NSMakePoint(rx - self.volKnob.frame.size.width, 12)]; rx -= self.volKnob.frame.size.width + 8;
         [self.micKnob setFrameOrigin:NSMakePoint(rx - self.micKnob.frame.size.width, 12)]; rx -= self.micKnob.frame.size.width + 8;
     }
-    self.outMeter.frame = NSMakeRect(rx - mw, 60, mw, 11); self.outLabel.frame = NSMakeRect(rx - mw, 42, mw, 14); rx -= mw + 18;
-    self.inMeter.frame = NSMakeRect(rx - mw, 60, mw, 11); self.inLabel.frame = NSMakeRect(rx - mw, 42, mw, 14); rx -= mw + 22;
+    self.outMeter.frame = NSMakeRect(rx - mw, 58, mw, 21); self.outLabel.frame = NSMakeRect(rx - mw, 40, mw, 14); rx -= mw + 18;   // 11 pt of LEDs + the scale
+    self.inMeter.frame = NSMakeRect(rx - mw, 58, mw, 21); self.inLabel.frame = NSMakeRect(rx - mw, 40, mw, 14); rx -= mw + 22;
+    [self showReadouts];
     [self.bypass setFrameOrigin:NSMakePoint(rx - self.bypass.frame.size.width, 50)]; rx -= self.bypass.frame.size.width + 20;
     BOOL appPage = self.target && ![self.target isEqual:@"voice"] && ![self.target isEqual:@"setup"];
     self.toMic.hidden = !appPage;
@@ -5232,28 +5997,34 @@ static NSString *ChanName(NSString *uid, int c) {
     BOOL setup = [self.target isEqual:@"setup"];
     if (self.setupView) {
         for (NSView *v in @[self.preset, self.undoBtn, self.redoBtn, self.reset, self.bypass, self.outKnob]) v.hidden = setup;
-        for (NSView *v in @[self.chain, self.plugs, self.eqPanel, self.compPanel, self.dynPanel, self.tubePanel, self.fxPanel]) v.hidden = setup;
+        for (NSView *v in @[self.chain, self.eqPanel, self.compPanel, self.dynPanel, self.tubePanel, self.fxPanel]) v.hidden = setup;
         self.setupView.hidden = !setup;
         if (setup) [self layoutSetup:NSMakeRect(x0, 96, W, S.height - 96 - 20)];
     }
     // chain
-    self.chain.frame = NSMakeRect(x0, 96, W, 38);
-    [self.chain setNeedsDisplay:YES];
-    self.plugs.frame = NSMakeRect(x0, 136, W, 36);
+    // chain: stages and plugins in one order, over two lines (three when many plugins would leave their names unreadable);
+    // on an app page its last line ends at the app's own switches
     BOOL appPg = self.target && ![self.target isEqual:@"voice"] && ![self.target isEqual:@"setup"];
     if (self.destSeg) for (NSView *v in @[self.destSeg, self.routeLabel, self.routePop]) v.hidden = !appPg;
-    if (appPg) {                                                       // the app's own switches, right end of the plugins row
+    CGFloat end2 = 0;
+    if (appPg) end2 = W - self.destSeg.frame.size.width - 10 - self.toMic.frame.size.width - 18 - self.muteLed.frame.size.width - 18 - 196 - self.routeLabel.frame.size.width - 16;
+    int lines = self.target ? [self.chain linesFor:W end2:end2] : 2;   // no page yet (the first layout): no chain to measure
+    CGFloat dy = (lines - 2) * 38;                                     // the last line (and the app switches) this much lower
+    self.chain.frame = NSMakeRect(x0, 96, W, 38 * lines);
+    self.plugs.frame = NSMakeRect(x0, 136 + dy, W, 36);
+    if (appPg) {
         CGFloat ax = x0 + W;
-        [self.destSeg setFrameOrigin:NSMakePoint(ax - self.destSeg.frame.size.width, 143)]; ax -= self.destSeg.frame.size.width + 10;
-        [self.toMic setFrameOrigin:NSMakePoint(ax - self.toMic.frame.size.width, 145)]; ax -= self.toMic.frame.size.width + 18;
-        [self.muteLed setFrameOrigin:NSMakePoint(ax - self.muteLed.frame.size.width, 145)]; ax -= self.muteLed.frame.size.width + 18;
-        self.routePop.frame = NSMakeRect(ax - 190, 141, 190, 26); ax -= 196;
-        [self.routeLabel setFrameOrigin:NSMakePoint(ax - self.routeLabel.frame.size.width, 148)]; ax -= self.routeLabel.frame.size.width;
-        self.plugs.hintEnd = ax - x0 - 16;
-    } else self.plugs.hintEnd = 0;
-    [self.plugs setNeedsDisplay:YES];
+        [self.destSeg setFrameOrigin:NSMakePoint(ax - self.destSeg.frame.size.width, 143 + dy)]; ax -= self.destSeg.frame.size.width + 10;
+        [self.toMic setFrameOrigin:NSMakePoint(ax - self.toMic.frame.size.width, 145 + dy)]; ax -= self.toMic.frame.size.width + 18;
+        [self.muteLed setFrameOrigin:NSMakePoint(ax - self.muteLed.frame.size.width, 145 + dy)]; ax -= self.muteLed.frame.size.width + 18;
+        self.routePop.frame = NSMakeRect(ax - 190, 141 + dy, 190, 26); ax -= 196;
+        [self.routeLabel setFrameOrigin:NSMakePoint(ax - self.routeLabel.frame.size.width, 148 + dy)]; ax -= self.routeLabel.frame.size.width;
+        self.plugs.hintEnd = ax - x0 - 16; self.chain.line2End = ax - x0 - 16;
+    } else self.plugs.hintEnd = self.chain.line2End = 0;
+    [self.plugs setNeedsDisplay:YES]; [self.chain setNeedsDisplay:YES];
     // two rows of modules
-    CGFloat top = 182, gap = 14, avail = S.height - top - 20 - gap, r1 = floor(avail * 0.53), r2 = avail - r1;
+    CGFloat top = 182 + dy, gap = 14, avail = S.height - top - 20 - gap, r2 = (avail + dy) - floor((avail + dy) * 0.53), r1 = avail - r2;
+    // a third chain line comes out of the top row only: the compressor's row keeps its height
     // Top: EQ and the tube compressor (a meter you glance at). Bottom, in the middle: the compressor, wide, so its
     // display and six knobs sit side by side where they are easy to set (the owner's layout, 01.01.2027).
     CGFloat tubeW = MIN(420, MAX(360, floor(W * 0.31))), eqW = W - tubeW - gap;   // the EQ gets the room: its log scale needs width up to 30k
@@ -5266,11 +6037,11 @@ static NSString *ChanName(NSString *uid, int c) {
 
     // EQ: analyser options right of the title, display, band tabs, the strip of the selected band
     CGFloat lx = eqW - 16 - self.freezeBtn.frame.size.width;
-    [self.freezeBtn setFrameOrigin:NSMakePoint(lx, 10)]; lx -= 8 + self.anaBtn.frame.size.width;
-    [self.anaBtn setFrameOrigin:NSMakePoint(lx, 10)];
-    lx -= 14 + self.abCopy.frame.size.width; [self.abCopy setFrameOrigin:NSMakePoint(lx, 10)];
-    lx -= 4 + self.abB.frame.size.width; [self.abB setFrameOrigin:NSMakePoint(lx, 10)];
-    lx -= 2 + self.abA.frame.size.width; [self.abA setFrameOrigin:NSMakePoint(lx, 10)];
+    [self.freezeBtn setFrameOrigin:NSMakePoint(lx, 11)]; lx -= 8 + self.anaBtn.frame.size.width;
+    [self.anaBtn setFrameOrigin:NSMakePoint(lx, 11)];
+    lx -= 14 + self.abCopy.frame.size.width; [self.abCopy setFrameOrigin:NSMakePoint(lx, 11)];
+    lx -= 4 + self.abB.frame.size.width; [self.abB setFrameOrigin:NSMakePoint(lx, 11)];
+    lx -= 2 + self.abA.frame.size.width; [self.abA setFrameOrigin:NSMakePoint(lx, 11)];
     [self abShow];
     CGFloat cardH = MAX(self.bandKnobs[0].frame.size.height + 12, 88) + 6;  // the strip under the display holds the band card
     self.eq.frame = NSMakeRect(14, 38, eqW - 28, r1 - 52 - cardH - 6);
@@ -5278,12 +6049,14 @@ static NSString *ChanName(NSString *uid, int c) {
     [self placePop];
     // compressor: curve and GR meter on the left, knobs in a 3 x 2 grid on the right
     CGFloat kw = self.compKnobs[0].frame.size.width, kh = self.compKnobs[0].frame.size.height;
-    CGFloat gridW = 2 * kw + 4, curveW = compW - gridW - 18 - 40, curveH = r2 - 54;   // the display takes all the width left of the knobs
+    CGFloat curveH = r2 - 54;
+    int cols = 2, rows = 3;
+    CGFloat gridW = cols * kw + (cols - 1) * 4, curveW = compW - gridW - 18 - 40;   // the display takes all the width left of the knobs
     self.transfer.frame = NSMakeRect(16, 40, curveW, curveH);
     self.compGR.frame = NSMakeRect(16 + curveW + 8, 40, 14, curveH);
-    CGFloat rowGap = MAX(0, MIN(14, (curveH - 3 * kh) / 2)), gx = compW - gridW - 8, gy = 40 + MAX(0, (curveH - 3 * kh - 2 * rowGap) / 2);
+    CGFloat rowGap = MAX(0, MIN(14, (curveH - rows * kh) / (rows - 1))), gx = compW - gridW - 8, gy = 40 + MAX(0, (curveH - rows * kh - (rows - 1) * rowGap) / 2);
     for (NSUInteger i = 0; i < self.compKnobs.count; i++)
-        [self.compKnobs[i] setFrameOrigin:NSMakePoint(gx + (i % 2) * (kw + 4), gy + (i / 2) * (kh + rowGap))];
+        [self.compKnobs[i] setFrameOrigin:NSMakePoint(gx + (i % cols) * (kw + 4), gy + (i / cols) * (kh + rowGap))];
     // gate, then de-esser
     [self.gateOpen setFrameOrigin:NSMakePoint(dynW - self.gateOpen.frame.size.width - 13, 10)];
     CGFloat gk = self.gateKnobs[0].frame.size.height;
@@ -5294,11 +6067,11 @@ static NSString *ChanName(NSString *uid, int c) {
     CGFloat gx0 = NSMaxX(self.dsDef.frame) + 10;                          // GR meter fills what is left of the row
     self.dsGR.frame = NSMakeRect(gx0, NSMidY(self.dsPower.frame) - 5, MAX(24, dynW - 18 - gx0), 10);
     // DEFAULT buttons sit right after each module's printed title
-    [self.eqDef setFrameOrigin:NSMakePoint(self.eqPanel.titleEnd + 14, 10)];
-    [self.compDef setFrameOrigin:NSMakePoint(self.compPanel.titleEnd + 14, 10)];
-    [self.gateDef setFrameOrigin:NSMakePoint(self.dynPanel.titleEnd + 8, 10)];
-    [self.tubeDef setFrameOrigin:NSMakePoint(self.tubePanel.titleEnd + 14, 10)];
-    [self.fxDef setFrameOrigin:NSMakePoint(self.fxPanel.titleEnd + 14, 10)];
+    [self.eqDef setFrameOrigin:NSMakePoint(self.eqPanel.titleEnd + 14, 11)];
+    [self.compDef setFrameOrigin:NSMakePoint(self.compPanel.titleEnd + 14, 11)];
+    [self.gateDef setFrameOrigin:NSMakePoint(self.dynPanel.titleEnd + 8, 11)];
+    [self.tubeDef setFrameOrigin:NSMakePoint(self.tubePanel.titleEnd + 14, 11)];
+    [self.fxDef setFrameOrigin:NSMakePoint(self.fxPanel.titleEnd + 14, 11)];
     Row(self.dsKnobs, 30, dynW - 30, dsTop + 24);
     // tube: a big VU on top with GR / OUTPUT under it, the model switch, Drive and Mix in one row at the bottom
     CGFloat mh = self.model.frame.size.height, th = self.tubeKnobs[0].frame.size.height;
@@ -5369,7 +6142,10 @@ static NSString *ChanName(NSString *uid, int c) {
         m[@"fx"] = @(ce ? CountFx(&ce->p) + ce->nplug : 0);
         if (r[@"playing"]) {                                           // a running app: does its sound go through effects?
             BOOL fx = ce && ce->p.on > 0.5f && [m[@"fx"] intValue] > 0;
-            m[@"sub"] = AppSub(r[@"key"], [r[@"playing"] boolValue], [r[@"live"] boolValue] ? @{r[@"key"]: @1} : @{}, fx);
+            m[@"sub"] = AppSub(r[@"key"], [r[@"playing"] boolValue], [r[@"live"] boolValue] ? @{r[@"key"]: @1} : @{}, fx, ce && ce->p.mute > 0.5f);
+        }
+        if ([r[@"key"] isEqual:@"setup"]) {                             // a new version: a lit badge on "Input & output", where the button is
+            if (mona_update_state() == MonaUpdateAvailable && mona_update_latest()) m[@"badge"] = mona_update_latest(); else [m removeObjectForKey:@"badge"];
         }
         [rows addObject:m];
     }
@@ -5378,7 +6154,12 @@ static NSString *ChanName(NSString *uid, int c) {
 
 // ---- actions
 
-- (void)plugsChanged { _dirty = YES; [self flush]; [self.plugs setNeedsDisplay:YES]; [self updateSideBadges]; }
+- (void)plugsChanged {
+    if (self.chain.bounds.size.width > 0) {                           // more or fewer lines: the window lays out again
+        CGFloat W = self.chain.bounds.size.width, e2 = self.chain.line2End;
+        if ([self.chain linesFor:W end2:e2] != [self.chain lines]) [self layout];
+    }
+    _dirty = YES; [self flush]; [self.plugs setNeedsDisplay:YES]; [self.chain setNeedsDisplay:YES]; [self updateSideBadges]; }
 - (void)openPlug:(chain_plug)pl {
     MKPlugEditor *ed = self.editors[@(pl.id)];
     if (ed) { [ed.window makeKeyAndOrderFront:nil]; return; }
@@ -5618,7 +6399,7 @@ static NSString *PluginStatePath(uint32_t pid) { char p[1200]; ph_state_path(pid
         }
         _dirty = YES; [self flush];
         self.userPreset = name;
-        [self.plugs setNeedsDisplay:YES];
+        [self.plugs setNeedsDisplay:YES]; [self.chain setNeedsDisplay:YES];
     }
     free(f);
     [self sync];
@@ -5654,11 +6435,12 @@ static NSString *PluginStatePath(uint32_t pid) { char p[1200]; ph_state_path(pid
     }
     [self sync];
 }
-// What happens to the app's sound: effects (you hear them, and so does the mic when TO MIC is on), to mic, or neither.
-static NSString *AppSub(NSString *b, BOOL playing, NSDictionary *spec, BOOL fx) {
-    if (spec[b] && fx) return SS(@"с эффектами · в микрофоне", @"with effects · to mic");
-    if (spec[b]) return SS(@"в микрофоне", @"to mic");
-    if (fx) return SS(@"с эффектами", @"with effects");
+// Who hears the app: you, the mic (TO MIC), both, or no one. The fx badge next to it says how many effects it has.
+static NSString *AppSub(NSString *b, BOOL playing, NSDictionary *spec, BOOL fx, BOOL muted) {
+    BOOL mic = spec[b] != nil;
+    if (mic) return muted ? SS(@"только в микрофон", @"mic only") : SS(@"тебе и в микрофон", @"you and the mic");
+    if (muted) return SS(@"заглушена", @"muted");
+    if (fx) return SS(@"только тебе", @"you only");
     return playing ? SS(@"играет", @"playing") : SS(@"запущена", @"running");
 }
 - (void)fillTargets {
@@ -5702,7 +6484,7 @@ static NSString *AppSub(NSString *b, BOOL playing, NSDictionary *spec, BOOL fx) 
         NSString *b = e[@"bundle"];
         if (!b.length || [seen containsObject:b]) continue;
         [seen addObject:b];
-        [rows addObject:@{@"key": b, @"name": e[@"name"] ?: NameOfApp(b), @"sub": AppSub(b, [e[@"playing"] boolValue], spec, NO), @"live": @(spec[b] != nil),
+        [rows addObject:@{@"key": b, @"name": e[@"name"] ?: NameOfApp(b), @"sub": AppSub(b, [e[@"playing"] boolValue], spec, NO, NO), @"live": @(spec[b] != nil),
                           @"playing": @([e[@"playing"] boolValue]), @"icon": IconOfApp(b)}];   // updateSideBadges adds "with effects"
     }
     for (int i = 0; i < _f.n; i++) {
@@ -5801,8 +6583,11 @@ static NSString *AppSub(NSString *b, BOOL playing, NSDictionary *spec, BOOL fx) 
     }
     self.inMeter.value = voice ? inDb : -120; self.outMeter.value = outDb;
     if (!self.setupView.hidden) self.bigIn.value = inDb;
-    self.inLabel.stringValue = voice && inDb > -90 ? [NSString stringWithFormat:@"INPUT  %.1f dB", inDb] : @"INPUT  —";
-    self.outLabel.stringValue = outDb > -90 ? [NSString stringWithFormat:@"OUTPUT  %.1f dB", outDb] : @"OUTPUT  —";
+    {
+        double tnow = CACurrentMediaTime();
+        _inVal = Readout(&_inHold, inDb, voice, tnow); _outVal = Readout(&_outHold, outDb, YES, tnow);
+        [self showReadouts];
+    }
     self.compGR.value = cgr; self.dsGR.value = dgr;
     self.gateOpen.on = [self P]->gate_on > 0.5f && gate > 0.5f && inDb > -90;
     {   // the gate's threshold knob shows the input level live (what the gate hears, after gain): blue below the threshold, warm past it = open
@@ -6004,7 +6789,11 @@ int mona_settings_main(const char *target) {
         if (eqv) dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.3 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
             MKEQ *q = gSettings.eq; NSString *o = [NSString stringWithUTF8String:eqv];
             for (NSString *f in [o componentsSeparatedByString:@","]) {
-                if ([f isEqual:@"piano"]) q.piano = YES;
+                if ([f hasPrefix:@"chaindrag="]) {                  // chaindrag=IDX@X:Y: a chain chip held and carried there
+                    int ix = 0; double x = 0, y = 0;
+                    if (sscanf(f.UTF8String, "chaindrag=%d@%lf:%lf", &ix, &x, &y) == 3) [gSettings.chain testDrag:ix to:NSMakePoint(x, y)];
+                }
+                else if ([f isEqual:@"piano"]) q.piano = YES;
                 else if ([f isEqual:@"pre"]) q.showPre = YES;
                 else if ([f isEqual:@"fft"]) { gSynthSpec = YES; [gSettings fftSynth:q.spec]; if (q.pre) memcpy(q.pre, q.spec, 256 * sizeof(float)); }   // the real analyser path, not the drawn demo
                 else if ([f isEqual:@"ext"]) { q.showExt = YES; q.extName = @"Spotify"; q.collide = YES; }

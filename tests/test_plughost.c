@@ -21,7 +21,7 @@ int main(void) {
     if (!mkdtemp(home)) return 1;
     setenv("HOME", home, 1);
     chain_entry e; memset(&e, 0, sizeof e); strcpy(e.name, "voice");
-    e.plug[e.nplug++] = (chain_plug){0xfeed0001, 'aufx', 'dely', 'appl', 1};
+    e.plug[e.nplug++] = (chain_plug){0xfeed0001, 'aufx', 'dely', 'appl', 1, CHAIN_STAGES};
     static float buf[2][96000];
     for (int nch = 1; nch <= 2; nch++) {
         ph_holder h; memset(&h, 0, sizeof h);
@@ -56,7 +56,7 @@ int main(void) {
     if (getenv("PH_EXTRA")) {                       // optional: any installed plugin, "type sub manu"
         unsigned t, su, ma; sscanf(getenv("PH_EXTRA"), "%x %x %x", &t, &su, &ma);
         chain_entry x; memset(&x, 0, sizeof x); strcpy(x.name, "extra");
-        x.plug[x.nplug++] = (chain_plug){0xfeed0003, t, su, ma, 1};
+        x.plug[x.nplug++] = (chain_plug){0xfeed0003, t, su, ma, 1, CHAIN_STAGES};
         ph_holder h; memset(&h, 0, sizeof h); ph_update(&h, &x, 48000, 2);
         float maxv = 0; int bad = 0;
         for (int off = 0; off < 96000; off += 480) {
@@ -68,8 +68,30 @@ int main(void) {
         CHECK(!bad && maxv > 0.01f, "installed third-party plugin renders");
         ph_release(&h); ph_tick();
     }
+    {   // a plugin's place in the chain: at the end (as it always was) and before everything
+        chain_params p; chain_defaults(&p); p.tube_model = 2; p.tube_drive = 18;   // a nonlinear stage: the order is heard
+        chain_coefs c; chain_design(&c, &p, 48000);
+        static float ref[96000], got[96000];
+        for (int at = CHAIN_STAGES; at >= 0; at -= CHAIN_STAGES) {
+            chain_entry x = e; x.plug[0].pos = at;
+            ph_holder ha, hb; memset(&ha, 0, sizeof ha); memset(&hb, 0, sizeof hb);
+            ph_update(&ha, &x, 48000, 1); ph_update(&hb, &x, 48000, 1);
+            chain_state sa = {0}, sb = {0}; chain_reset(&sa, 48000); chain_reset(&sb, 48000);
+            for (int i = 0; i < 96000; i++) ref[i] = got[i] = 0.5f * sinf(i * 0.01f) * (i < 4800);
+            for (int off = 0; off < 96000; off += 480) {
+                float *pa = ref + off, *io[1] = {pa};
+                if (at == CHAIN_STAGES) { for (int i = 0; i < 480; i++) pa[i] = chain_run(&c, &sa, pa[i]); ph_process(&ha, io, 1, 480); }
+                else { ph_process(&ha, io, 1, 480); for (int i = 0; i < 480; i++) pa[i] = chain_run(&c, &sa, pa[i]); }
+                ph_chain_mono(&hb, &c, &sb, got + off, 480);
+            }
+            int same = !memcmp(ref, got, sizeof ref);
+            char m[96]; snprintf(m, sizeof m, "plugin at place %d: chain and plugin run in that order", at);
+            CHECK(same, m);
+            chain_free(&sa); chain_free(&sb); ph_release(&ha); ph_release(&hb);
+        }
+    }
     chain_entry miss; memset(&miss, 0, sizeof miss); strcpy(miss.name, "x");
-    miss.plug[miss.nplug++] = (chain_plug){0xfeed0002, 'aufx', 'zzzz', 'zzzz', 1};
+    miss.plug[miss.nplug++] = (chain_plug){0xfeed0002, 'aufx', 'zzzz', 'zzzz', 1, CHAIN_STAGES};
     ph_holder h2; memset(&h2, 0, sizeof h2); ph_update(&h2, &miss, 48000, 2);
     float a[64] = {0.5f}, b[64] = {0.25f}; float *io2[2] = {a, b}; ph_process(&h2, io2, 2, 64);
     CHECK(a[0] == 0.5f && b[0] == 0.25f, "a missing plugin is skipped, audio untouched");

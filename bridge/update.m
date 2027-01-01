@@ -13,7 +13,7 @@
 NSString *const MonaUpdateChanged = @"MonaUpdateChanged";
 
 static MonaUpdateState gState;
-static NSString *gLatest, *gError, *gPkgURL, *gPkgSHA, *gSumsURL;
+static NSString *gLatest, *gError, *gPkgURL, *gPkgSHA, *gSumsURL, *gNotes;
 static double gProgress;
 static volatile int gInstallDone;                                   // installer exited 0 (the CLI waits for it)
 
@@ -43,6 +43,25 @@ NSString *mona_update_current(void) {
 }
 MonaUpdateState mona_update_state(void) { return gState; }
 NSString *mona_update_latest(void) { return gLatest; }
+NSString *mona_update_notes(void) { return gNotes; }
+// The release text (.github/RELEASE_NOTES.md) has a Russian and an English part, each "**What's new…**" then "- " points:
+// the points of the user's language, or of the first part when that one is missing.
+static NSString *NotesOf(NSString *body) {
+    if (![body isKindOfClass:NSString.class]) return nil;
+    BOOL ru = [U(@"ru", @"en") isEqual:@"ru"];
+    NSMutableArray *first = [NSMutableArray array], *mine = [NSMutableArray array], *cur = nil;
+    for (NSString *raw in [body componentsSeparatedByCharactersInSet:NSCharacterSet.newlineCharacterSet]) {
+        NSString *l = [raw stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceCharacterSet];
+        if ([l hasPrefix:@"**"]) {
+            BOOL isRu = [l rangeOfString:@"Что нового"].location != NSNotFound, isEn = [l rangeOfString:@"What's new"].location != NSNotFound;
+            cur = (ru ? isRu : isEn) ? mine : (!first.count && (isRu || isEn)) ? first : nil;
+            continue;
+        }
+        if (cur && [l hasPrefix:@"- "]) [cur addObject:[l substringFromIndex:2]];
+    }
+    NSArray *r = mine.count ? mine : first;
+    return r.count ? [r componentsJoinedByString:@"\n"] : nil;
+}
 NSString *mona_update_error(void) { return gError; }
 double mona_update_progress(void) { return gProgress; }
 
@@ -97,7 +116,7 @@ void mona_update_check(void) {
             if ([a[@"name"] isEqual:@"SHA256SUMS.txt"]) sums = a[@"browser_download_url"];
         }
         dispatch_async(dispatch_get_main_queue(), ^{
-            gLatest = v; gPkgURL = pkg; gPkgSHA = sha; gSumsURL = sums;
+            gLatest = v; gPkgURL = pkg; gPkgSHA = sha; gSumsURL = sums; gNotes = NotesOf(j[@"body"]);
             set(pkg && (sha || sums) && mona_version_cmp(v, mona_update_current()) > 0 ? MonaUpdateAvailable : MonaUpdateCurrent, nil);
         });
     }] resume];

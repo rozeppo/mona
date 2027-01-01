@@ -254,8 +254,7 @@ bool mona_apps_mix(float *mono, float *lr, uint32_t n) {
         cm_rs_pull(&a->sl, &a->rl, l, n); cm_rs_pull(&a->sr, &a->rr, r, n);
         const chain_coefs *c = &a->co[atomic_load_explicit(&a->ci, memory_order_acquire)];
         mm_tap_feed(gMM, a->bundle, l, r, n, 1, (float)a->rate, false);
-        if (c->active) for (uint32_t i = 0; i < n; i++) chain_run2(c, &a->st[0], &a->st[1], &l[i], &r[i]);
-        { float *io[2] = {l, r}; ph_process(&a->plug, io, 2, n); }
+        ph_chain_stereo(&a->plug, c, &a->st[0], &a->st[1], l, r, n);   // built-in effects and plugins, in the user's order
         mm_tap_feed(gMM, a->bundle, l, r, n, 1, (float)a->rate, true);
         meter_entry(k, a->bundle, l, r, n, 1, a->rate, &a->st[0], c);
         float g = a->gain;
@@ -314,10 +313,9 @@ static OSStatus route_proc(AudioObjectID dev, const AudioTimeStamp *now, const A
         for (UInt32 i = 0; i < n; i++) {
             const float *f = x + (size_t)(done + i) * tch;
             float l = f[0], r = tch > 1 ? f[1] : f[0];
-            chain_run2(c, &rt->st[0], &rt->st[1], &l, &r);
             L[i] = l; Rr[i] = r;
         }
-        { float *io[2] = {L, Rr}; ph_process(&rt->plug, io, 2, n); }
+        ph_chain_stereo(&rt->plug, c, &rt->st[0], &rt->st[1], L, Rr, n);
         mm_tap_feed(gMM, rt->bundle, L, Rr, n, 1, (float)rt->rate, true);
         {                                                                   // app volume, 20 ms glide: no clicks
             float gt = rt->gain, g = rt->g, k = 1.0f - expf(-1.0f / (0.02f * (float)rt->rate));

@@ -1,18 +1,22 @@
-**Что нового в 1.4.2**
+**Что нового в 1.4.3**
 
-- Эффекты программы теперь слышно и тебе, а не только в микрофоне (раньше при громкости 100 % они шли только в микрофон)
-- В списке слева видно, что происходит со звуком программы: «с эффектами», «в микрофоне» или и то и другое
-- Компрессор переехал вниз, на широкое место: окно графика больше, ручки рядом
-- Ламповый компрессор наверху: большая шкала, под ней ручки Model, Drive, Mix
-- Обновление прямо из программы: «Обновить Mona до…» в меню (с версии 1.4.1)
+- Модули и плагины — одна цепочка: перетаскивай что угодно в любой порядок, звук обрабатывается именно так (⌘Z отменяет)
+- До 10 своих плагинов в цепочке; длинные имена сокращаются, полное имя — в подсказке; значок AU отличает твои плагины от встроенных
+- Плагины можно копировать, вырезать, дублировать и вставлять — с настройками, в том числе на другую страницу (правый щелчок или ⌘C / ⌘V / ⌘D)
+- Новая версия видна сама: окно проверяет GitHub, показывает «что нового» и значок «↑» в списке слева
+- Индикаторы как на пульте: шкала dB под INPUT / OUTPUT, цифры уровня больше не прыгают, у порога гейта — кольцо светодиодов
+- Всё выровнено по центру: надписи, крестики, стрелки, шапки панелей
+- Исправлено: MUTE и TO MIC на странице программы не нажимались; в списке слева понятно, кто слышит программу
 
-**What's new in 1.4.2**
+**What's new in 1.4.3**
 
-- You hear an app's effects too, not only the mic (at 100 % volume they used to reach the mic only)
-- The sidebar says what happens to an app's sound: "with effects", "to mic", or both
-- The compressor moves to the wide bottom slot: a bigger display, knobs beside it
-- The tube compressor on top: a big VU meter with Model, Drive and Mix under it
-- Updates from inside the app: "Update Mona to…" in the menu (since 1.4.1)
+- Modules and plugins are one chain: drag anything into any order, and the sound is processed in that order (⌘Z undoes)
+- Up to 10 of your plugins per chain; long names shorten, the full name is in the tooltip; an AU badge tells your plugins from the built-in ones
+- Copy, cut, duplicate and paste plugins with their settings, also to another page (right click or ⌘C / ⌘V / ⌘D)
+- New versions show up by themselves: the window asks GitHub, shows what is new and a "↑" badge in the sidebar
+- Meters like a desk: a dB scale under INPUT / OUTPUT, level numbers no longer jump, an LED ring on the gate threshold
+- Everything is centred: labels, ×, arrows, panel headers
+- Fixed: MUTE and TO MIC on app pages did not click; the sidebar says who hears an app
 
 Mona 1.3.0 and older cannot update themselves: install this version by hand once.
 
