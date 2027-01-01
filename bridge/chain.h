@@ -106,6 +106,13 @@ static inline float *chain_field(chain_params *p, const chain_key *k) { return (
 static inline void chain_defaults(chain_params *p) {
     for (size_t i = 0; i < CHAIN_NKEYS; i++) *chain_field(p, &kChainKeys[i]) = kChainKeys[i].def;
 }
+// An app's sound is finished music or speech: its compressor's makeup starts at 0 dB, so switching the
+// compressor on does not make it louder (the voice keeps +6 dB, which lifts a raw microphone).
+static inline float chain_key_def(const chain_key *k, bool app) { return app && !strcmp(k->key, "comp.makeup") ? 0 : k->def; }
+static inline bool chain_is_app(const char *name) { return name && strcmp(name, "voice") != 0; }
+static inline void chain_defaults_for(chain_params *p, bool app) {
+    for (size_t i = 0; i < CHAIN_NKEYS; i++) *chain_field(p, &kChainKeys[i]) = chain_key_def(&kChainKeys[i], app);
+}
 static inline bool chain_set(chain_params *p, const char *key, float v) {
     for (size_t i = 0; i < CHAIN_NKEYS; i++) if (!strcmp(kChainKeys[i].key, key)) {
         if (v < kChainKeys[i].min) v = kChainKeys[i].min;
@@ -144,7 +151,7 @@ static inline chain_entry *chain_entry_find(chain_file *f, const char *name, boo
     chain_entry *e = &f->e[f->n++];
     memset(e, 0, sizeof *e);
     snprintf(e->name, sizeof e->name, "%s", name);
-    chain_defaults(&e->p);
+    chain_defaults_for(&e->p, chain_is_app(name));
     return e;
 }
 static inline chain_params *chain_find(chain_file *f, const char *name, bool create) {
@@ -201,7 +208,7 @@ static inline size_t chain_write(const chain_file *f, char *out, size_t cap) {
         n += (size_t)snprintf(out + n, cap - n, strcmp(e->name, "voice") ? "\n[app %s]\n" : "\n[%s]\n", e->name);
         for (size_t k = 0; k < CHAIN_NKEYS && n < cap; k++) {
             float v = *chain_field((chain_params *)&e->p, &kChainKeys[k]);
-            if (v != kChainKeys[k].def) n += (size_t)snprintf(out + n, cap - n, "%s = %g\n", kChainKeys[k].key, v);
+            if (v != chain_key_def(&kChainKeys[k], chain_is_app(e->name))) n += (size_t)snprintf(out + n, cap - n, "%s = %g\n", kChainKeys[k].key, v);
         }
         for (int k = 0; k < e->nplug && n < cap; k++)
             n += (size_t)snprintf(out + n, cap - n, "plugin = %08x %08x %08x %08x %d %d\n", e->plug[k].id, e->plug[k].type, e->plug[k].sub, e->plug[k].manu, e->plug[k].on, e->plug[k].pos);

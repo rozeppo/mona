@@ -189,6 +189,12 @@ int main(void) {
         chain_defaults(&p); p.eq_on[3] = 1; p.eq_hz[3] = 1000; p.eq_q[3] = 2; p.eq_solo = 4;
         double in = chain_gain_db(&p, 1000, 0.1), outb = chain_gain_db(&p, 100, 0.1);
         CHECK(in > 4 && outb < -15, "solo band 4: centre %+.1f dB, 100 Hz %.1f dB", in, outb);
+        {   // an app's compressor starts at 0 dB makeup (switching it on must not make the app louder); the voice keeps +6
+            static chain_file m; chain_parse(&m, "[voice]\ncomp.on = 1\n[app com.x]\ncomp.on = 1\n");
+            CHECK(chain_find(&m, "voice", false)->comp_makeup == 6 && chain_find(&m, "com.x", false)->comp_makeup == 0, "app compressor makeup defaults to 0 dB, voice to +6");
+            static char t2[4096]; static chain_file m2; chain_find(&m, "com.x", false)->comp_makeup = 6; chain_write(&m, t2, sizeof t2); chain_parse(&m2, t2);
+            CHECK(chain_find(&m2, "com.x", false)->comp_makeup == 6, "an app's +6 dB makeup survives a write and read");
+        }
         chain_file f = {0}; chain_parse(&f, "[voice]\neq5.on = 1\neq5.db = -4\n");
         chain_params *v = chain_find(&f, "voice", false);
         CHECK(v && v->eq_type[4] == EQ_HIGHSHELF && v->eq_on[5] == 0, "old files: band 5 stays a high shelf, band 6 off");

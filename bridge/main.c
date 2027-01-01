@@ -299,7 +299,7 @@ static OSStatus feed_proc(AudioObjectID dev, const AudioTimeStamp *now, const Au
     float *dst = ob->mData;
     if (!dst) return noErr;
     atomic_fetch_add_explicit(&gB.feedCycles, 1, memory_order_relaxed);
-    float v[512], mono[512], lr[1024];
+    float v[512], mono[512], lr[1024], mpk = 0;
     const float target = gB.muted ? 0.0f : 1.0f, ramp = 1.0f / (0.01f * (float)gB.dstRate);   // 10 ms mute ramp
     const bool sv = gB.stereoVoice;
     for (UInt32 done = 0; done < frames;) {
@@ -316,6 +316,8 @@ static OSStatus feed_proc(AudioObjectID dev, const AudioTimeStamp *now, const Au
         for (UInt32 i = 0; i < n; i++) {
             float *f = dst + (size_t)(done + i) * nch;
             f[0] = apps ? cm_shape(&gB.outM, mono[i]) : mono[i];
+            if (fabsf(f[0]) > mpk) mpk = fabsf(f[0]);
+            if (nch >= 3) { float s = fmaxf(fabsf(lr[2 * i]), fabsf(lr[2 * i + 1])); if (s > mpk) mpk = s; }
             if (nch >= 3) {
                 f[1] = apps ? cm_shape(&gB.outL, lr[2 * i]) : lr[2 * i];
                 f[2] = apps ? cm_shape(&gB.outR, lr[2 * i + 1]) : lr[2 * i + 1];
@@ -326,6 +328,8 @@ static OSStatus feed_proc(AudioObjectID dev, const AudioTimeStamp *now, const Au
         mona_rec_push(lr, n);
         done += n;
     }
+    mona_meters *mm = gMM;
+    if (mm && frames) { mm_peak(&mm->mix_pk, mpk, frames, (float)gB.dstRate); mm->mix_rate = (float)gB.dstRate; mm->mix_t = mm_now(); }
     return noErr;
 }
 

@@ -74,10 +74,36 @@ static bool device_exists(NSString *uid) {
     return !AudioObjectGetPropertyData(kAudioObjectSystemObject, &a, sizeof u, &u, &z, &d) && d;
 }
 
+// The default output when it has more than two channels (the E2x2 shows macOS six). A stereo mixdown tap of an
+// app playing there came out 6 dB below what the app really plays (measured: peek −17.5 vs the interface's −12,
+// and a route at the same meter reading −6 dB in the headphones), so on such a device the tap takes the app's
+// audio in the device's own format instead; channels 1 and 2 are then its stereo pair, as macOS plays stereo.
+static NSString *multichannel_output_uid(void) {
+    AudioObjectPropertyAddress a = {kAudioHardwarePropertyDefaultOutputDevice, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain};
+    AudioObjectID dev = 0; UInt32 z = sizeof dev;
+    if (AudioObjectGetPropertyData(kAudioObjectSystemObject, &a, 0, NULL, &z, &dev) || !dev) return nil;
+    AudioObjectPropertyAddress c = {kAudioDevicePropertyStreamConfiguration, kAudioObjectPropertyScopeOutput, kAudioObjectPropertyElementMain};
+    if (AudioObjectGetPropertyDataSize(dev, &c, 0, NULL, &z) || z < sizeof(AudioBufferList)) return nil;
+    AudioBufferList *bl = malloc(z); UInt32 ch0 = 0, nb = 0;
+    if (!AudioObjectGetPropertyData(dev, &c, 0, NULL, &z, bl) && bl->mNumberBuffers) { nb = bl->mNumberBuffers; ch0 = bl->mBuffers[0].mNumberChannels; }
+    free(bl);
+    UInt32 st[2] = {1, 2}; z = sizeof st;
+    AudioObjectPropertyAddress ps = {kAudioDevicePropertyPreferredChannelsForStereo, kAudioObjectPropertyScopeOutput, kAudioObjectPropertyElementMain};
+    AudioObjectGetPropertyData(dev, &ps, 0, NULL, &z, st);
+    if (ch0 <= 2 || st[0] != 1 || st[1] != 2) return nil;            // stereo devices (and odd layouts): the mixdown
+    (void)nb;
+    AudioObjectPropertyAddress u = {kAudioDevicePropertyDeviceUID, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain};
+    CFStringRef s = NULL; z = sizeof s;
+    if (AudioObjectGetPropertyData(dev, &u, 0, NULL, &z, &s) || !s) return nil;
+    NSString *r = (__bridge_transfer NSString *)s;
+    return [r hasPrefix:@"Mona_"] ? nil : r;
+}
 static bool rig_create(TapRig *r, NSArray<NSNumber *> *objs, BOOL mute, NSString *mainUID, AudioDeviceIOProc proc, void *ctx) API_AVAILABLE(macos(14.2)) {
     memset(r, 0, sizeof *r);
     if (mainUID && !device_exists(mainUID)) return false;   // never mute an app towards a device that is not there
-    CATapDescription *td = [[CATapDescription alloc] initStereoMixdownOfProcesses:objs];
+    NSString *mc = getenv("MONA_TAP_MIXDOWN") ? nil : multichannel_output_uid();
+    CATapDescription *td = mc ? [[CATapDescription alloc] initWithProcesses:objs andDeviceUID:mc withStream:0]
+                              : [[CATapDescription alloc] initStereoMixdownOfProcesses:objs];
     td.name = @"Mona"; td.privateTap = YES;
     td.muteBehavior = mute ? CATapMutedWhenTapped : CATapUnmuted;   // muted only while we read it
     if (AudioHardwareCreateProcessTap(td, &r->tap) != noErr) { r->tap = 0; return false; }
@@ -115,7 +141,7 @@ static const chain_entry *entry_for(const char *bundle) {
 static void design_chain(const char *bundle, double rate, chain_coefs co[2], _Atomic int *ci) {
     chain_params *p = NULL, d;
     for (int i = 0; i < gCh.n; i++) if (!strcmp(gCh.e[i].name, bundle)) p = &gCh.e[i].p;
-    if (!p) { chain_defaults(&d); p = &d; }
+    if (!p) { chain_defaults_for(&d, true); p = &d; }
     int idle = 1 - atomic_load(ci);
     chain_design(&co[idle], p, rate);
     atomic_store_explicit(ci, idle, memory_order_release);
@@ -276,6 +302,9 @@ typedef struct {
     chain_coefs co[2]; _Atomic int ci; chain_state st[2];
     ph_holder plug;
     volatile float gain; float g;              // app volume target (UI) and the smoothed value (IOProc)
+    _Atomic uint32_t chMask;                   // device-format tap: the channels the app plays on (bit c)
+    _Atomic uint32_t chPk[8];                  // their peaks since the last log, float bits
+    uint32_t logged;                           // chMask last written to the log
 } Route;
 static Route gR[MAX_ROUTES];
 static _Atomic uint32_t gRouteCalls, gRoutePeakBits;
@@ -291,6 +320,16 @@ static OSStatus route_proc(AudioObjectID dev, const AudioTimeStamp *now, const A
     UInt32 tch = t->mNumberChannels, frames = t->mDataByteSize / (4 * tch);
     const float *x = t->mData;
     float pk = 0; for (UInt32 i = 0; i < frames * tch; i++) pk = fmaxf(pk, fabsf(x[i]));
+    // A tap in the device's format (multichannel outputs, see multichannel_output_uid): macOS may play the app's
+    // stereo on more than channels 1-2, and the interface then hears them all. The processed left / right go to
+    // every channel the app has played on (odd = left, even = right), so nothing of it is lost or left dry.
+    uint32_t mask = atomic_load_explicit(&rt->chMask, memory_order_relaxed);
+    if (tch > 2) for (UInt32 c = 0; c < tch && c < 8; c++) {
+        float cp = 0; for (UInt32 i = 0; i < frames; i++) cp = fmaxf(cp, fabsf(x[(size_t)i * tch + c]));
+        if (cp > 1e-4f) mask |= 1u << c;
+        uint32_t cb; memcpy(&cb, &cp, 4); if (cb > atomic_load_explicit(&rt->chPk[c], memory_order_relaxed)) atomic_store_explicit(&rt->chPk[c], cb, memory_order_relaxed);
+    }
+    atomic_store_explicit(&rt->chMask, mask, memory_order_relaxed);
     uint32_t pb; memcpy(&pb, &pk, 4); if (pb > atomic_load_explicit(&gRoutePeakBits, memory_order_relaxed)) atomic_store_explicit(&gRoutePeakBits, pb, memory_order_relaxed);
     atomic_fetch_add_explicit(&gRouteCalls, 1, memory_order_relaxed);
     const chain_coefs *c = &rt->co[atomic_load_explicit(&rt->ci, memory_order_acquire)];
@@ -326,9 +365,13 @@ static OSStatus route_proc(AudioObjectID dev, const AudioTimeStamp *now, const A
             dst[0][(done + i) * stride[0]] = L[i];
             if (dst[1]) dst[1][(done + i) * stride[1]] = Rr[i];
         }
+        if (tch > 2 && out->mNumberBuffers == 1 && stride[0] == out->mBuffers[0].mNumberChannels && dst[0] == out->mBuffers[0].mData)
+            for (UInt32 c = 2; c < stride[0] && c < 8; c++) if (mask & (1u << c))
+                for (UInt32 i = 0; i < n; i++) dst[0][(done + i) * stride[0] + c] = (c & 1) ? Rr[i] : L[i];
         done += n;
     }
-    meter_entry(MAX_APPS + (int)(rt - gR), rt->bundle, dst[0], NULL, total, stride[0], rt->rate, &rt->st[0], c);
+    // both channels, as the interface meters them (it read the left one only)
+    meter_entry(MAX_APPS + (int)(rt - gR), rt->bundle, dst[0], dst[1] && stride[1] == stride[0] ? dst[1] : NULL, total, stride[0], rt->rate, &rt->st[0], c);
     return noErr;
 }
 
@@ -375,6 +418,16 @@ const char *mona_routes_effective(const char *routes) {
 }
 
 void mona_routes_update(const char *routesSpec) {
+    for (int i = 0; i < MAX_ROUTES; i++) {                      // which channels an app plays on (multichannel outputs), once when it changes
+        Route *rt = &gR[i]; if (!rt->key[0]) continue;
+        uint32_t m = atomic_load_explicit(&rt->chMask, memory_order_relaxed);
+        if (!m || m == rt->logged) continue;
+        char b[256]; size_t o = 0;
+        for (int c = 0; c < 8; c++) { uint32_t v = atomic_exchange(&rt->chPk[c], 0); float f; memcpy(&f, &v, 4);
+            if (m & (1u << c)) o += (size_t)snprintf(b + o, sizeof b - o, " %d:%.1f", c + 1, 20 * log10f(f + 1e-9f)); }
+        logf_ext("route channels: %s plays on%s (dBFS)", rt->bundle, b);
+        rt->logged = m;
+    }
     if (@available(macOS 14.2, *)) {
         NSString *all = routes_with_volume(routesSpec);
         const char *routes = all.UTF8String;
@@ -407,6 +460,7 @@ void mona_routes_update(const char *routesSpec) {
             Route *r = &gR[freeSlot];
             snprintf(r->bundle, sizeof r->bundle, "%s", [names[k] UTF8String]);
             r->rate = 48000;
+            atomic_store(&r->chMask, 0); r->logged = 0; for (int c = 0; c < 8; c++) atomic_store(&r->chPk[c], 0);
             AudioObjectID dev = 0;
             {   AudioObjectPropertyAddress a = {kAudioHardwarePropertyTranslateUIDToDevice, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain};
                 CFStringRef u = (__bridge CFStringRef)uids[k]; UInt32 z = sizeof dev;

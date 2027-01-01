@@ -1,4 +1,14 @@
-**Что нового в 1.4.6**
+**Что нового в 1.4.7**
+
+- Компрессор программы больше не делает её громче: подъём MAKEUP у программ начинается с 0 dB (у голоса остаётся +6)
+- Многоканальные карты (например Topping E2x2): звук программы через Mona больше не тише на 6 dB, а индикатор OUTPUT совпадает с картой (проверь на слух — напиши, если нет)
+- Ручки MAKEUP и DRIVE: 0 теперь строго наверху
+- Меню: живой индикатор микрофона в стиле строк громкости, виден всегда; под ним — какие программы идут в микрофон
+- «Вход и выход» показывает программы, которые идут в микрофон
+- Двойной клик по верху окна разворачивает его, как в любой программе Mac
+- График компрессора больше не залезает под подписи
+
+**В 1.4.6**
 
 - Проверка обновлений в меню больше не пропадает: после «последняя версия» есть «Проверить снова», а при открытии меню Mona сама проверяет обновления
 - Обновления находятся, даже когда GitHub ограничивает число запросов с твоего адреса
@@ -22,7 +32,17 @@
 - Всё выровнено по центру: надписи, крестики, стрелки, шапки панелей
 - Исправлено: MUTE и TO MIC на странице программы не нажимались; в списке слева понятно, кто слышит программу
 
-**What's new in 1.4.6**
+**What's new in 1.4.7**
+
+- An app's compressor no longer makes it louder: an app's MAKEUP starts at 0 dB (the voice keeps +6)
+- Multichannel interfaces (e.g. Topping E2x2): an app played through Mona is no longer 6 dB quieter, and the OUTPUT meter matches the interface
+- MAKEUP and DRIVE knobs: 0 is straight up
+- Menu: a live microphone meter styled as the volume rows, always shown, with the apps sent into the mic
+- "Input & output" shows the apps sent to the microphone
+- Double-clicking the top of the window zooms it, as in any Mac app
+- The compressor display no longer runs under its legend
+
+**In 1.4.6**
 
 - The menu's update check no longer disappears: after "up to date" there is "Check again", and opening the menu checks by itself
 - Updates are found even when GitHub rate-limits your address

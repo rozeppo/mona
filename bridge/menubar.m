@@ -10,6 +10,7 @@
 #include <sys/file.h>
 #include "mona.h"
 #import "update.h"
+#include "meters.h"
 
 static BOOL gRU;
 static NSString *L(NSString *ru, NSString *en) { return gRU ? ru : en; }
@@ -26,15 +27,90 @@ static NSString *StateText(NSString *s) {
     return s;
 }
 
-static NSString *LevelText(float db) {
-    if (db <= -199) return L(@"Уровень: —", @"Level: —");
-    int segs = (int)lroundf((db + 60.0f) / 6.0f);          // -60..0 dB -> 0..10
-    if (segs < 0) segs = 0; if (segs > 10) segs = 10;
-    NSMutableString *bar = [NSMutableString string];
-    for (int i = 0; i < 10; i++) [bar appendString:i < segs ? @"▮" : @"▯"];
-    if (db < -60) return [NSString stringWithFormat:@"%@ %@  < −60 dB", L(@"Уровень:", @"Level:"), bar];
-    return [NSString stringWithFormat:@"%@ %@  %.0f dB", L(@"Уровень:", @"Level:"), bar, db];
+// The microphone's level in the menu, laid out as the app volume rows below it (icon, name, a bar in the
+// slider's place, the value in its column): what Mona's microphone sends right now (the voice plus the apps
+// sent to it), 30 times a second from the shared meters, with a peak mark that holds 1.5 s.
+@interface MonaLevelRow : NSView
+@end
+@implementation MonaLevelRow { NSTimer *_t; NSTextField *_val, *_name, *_sub; float _db, _hold; double _holdAt; NSString *_subKey; }
+- (instancetype)init {
+    if (!(self = [super initWithFrame:NSMakeRect(0, 0, 320, 30)])) return nil;
+    self.autoresizingMask = NSViewWidthSizable; _db = _hold = -120;
+    NSImageView *iv = [NSImageView imageViewWithImage:[NSImage imageWithSystemSymbolName:@"mic.fill" accessibilityDescription:nil]];
+    iv.frame = NSMakeRect(20, 7, 16, 16); iv.contentTintColor = NSColor.secondaryLabelColor; [self addSubview:iv];
+    _name = [NSTextField labelWithString:L(@"Микрофон", @"Microphone")]; _name.font = [NSFont menuFontOfSize:13];
+    _name.frame = NSMakeRect(42, 6, 108, 17); [self addSubview:_name];
+    _sub = [NSTextField labelWithString:@""]; _sub.font = [NSFont systemFontOfSize:10]; _sub.textColor = NSColor.secondaryLabelColor;   // "+ the apps sent to it"
+    _sub.lineBreakMode = NSLineBreakByTruncatingTail; _sub.frame = NSMakeRect(42, 2, 110, 13); _sub.hidden = YES; [self addSubview:_sub];
+    _val = [NSTextField labelWithString:@"—"]; _val.font = [NSFont monospacedDigitSystemFontOfSize:11 weight:NSFontWeightMedium];
+    _val.alignment = NSTextAlignmentRight; _val.textColor = NSColor.secondaryLabelColor; _val.frame = NSMakeRect(232, 7, 56, 15); [self addSubview:_val];
+    self.toolTip = L(@"Что сейчас отправляет микрофон Mona: твой голос и программы, которые в него транслируются (TO MIC)", @"What Mona's microphone sends now: your voice and the apps sent to it (TO MIC)");
+    [self tick];
+    return self;
 }
+- (void)fit {}
+- (void)viewDidMoveToWindow {
+    [_t invalidate]; _t = nil;
+    if (!self.window) return;
+    __weak MonaLevelRow *w = self;
+    _t = [NSTimer timerWithTimeInterval:1.0 / 30 repeats:YES block:^(NSTimer *x) { (void)x; [w tick]; }];
+    [[NSRunLoop mainRunLoop] addTimer:_t forMode:NSRunLoopCommonModes];           // menus track in their own mode
+    [self tick];
+}
+- (void)tick {
+    if (self.window) mm_ui_alive();       // the open menu shows live levels: the bridge runs the mic for it, as for the settings window
+    const mona_meters *mm = mm_open_reader(); uint64_t ns = mm_now();
+    float lin = -1;
+    if (mm && ns - mm->mix_t < 400000000ull) lin = mm->mix_pk;
+    else if (mm && ns - mm->t < 400000000ull) lin = mm->out_pk;
+    float db = lin < 0 ? -120 : lin > 1e-6f ? 20 * log10f(lin) : -120;
+    double now = CFAbsoluteTimeGetCurrent();
+    if (db >= _hold || now - _holdAt > 1.5) { _hold = db; _holdAt = now; }
+    NSString *v = lin < 0 ? @"—" : db < -60 ? @"−∞ dB" : [[NSString stringWithFormat:@"%.0f dB", db] stringByReplacingOccurrencesOfString:@"-" withString:@"−"];
+    if (![_val.stringValue isEqual:v]) _val.stringValue = v;
+    if (fabsf(db - _db) > 0.2f) { _db = db; [self setNeedsDisplay:YES]; }
+    // Apps going into the microphone now (their mixes write meter slots 0..MAX_APPS-1): named under "Microphone"
+    NSMutableOrderedSet<NSString *> *apps = [NSMutableOrderedSet orderedSet];
+    if (mm) for (int i = 0; i < 12 && i < MM_ENTRIES; i++) { const mm_entry *e = &mm->e[i]; if (e->bundle[0] && ns - e->t < 1000000000ull) [apps addObject:@(e->bundle)]; }
+    NSString *key = [apps.array componentsJoinedByString:@","];
+    if (![key isEqual:_subKey]) {
+        _subKey = key;
+        NSString *sub = nil;
+        if (apps.count == 1) {
+            NSURL *u = [[NSWorkspace sharedWorkspace] URLForApplicationWithBundleIdentifier:apps.firstObject];
+            NSString *n = u ? [[NSFileManager defaultManager] displayNameAtPath:u.path] : apps.firstObject;
+            sub = [@"+ " stringByAppendingString:[n stringByDeletingPathExtension]];
+        } else if (apps.count > 1) {
+            unsigned long c = apps.count, m10 = c % 10, m100 = c % 100;
+            NSString *w = m10 == 1 && m100 != 11 ? @"приложение" : m10 >= 2 && m10 <= 4 && (m100 < 12 || m100 > 14) ? @"приложения" : @"приложений";
+            sub = gRU ? [NSString stringWithFormat:@"+ %lu %@", c, w] : [NSString stringWithFormat:@"+ %lu apps", c];
+        }
+        _sub.stringValue = sub ?: @""; _sub.hidden = !sub;
+        _name.frame = sub ? NSMakeRect(42, 13, 108, 16) : NSMakeRect(42, 6, 108, 17);   // two lines when apps go in
+    }
+}
+static CGFloat LevelX(float db, CGFloat x0, CGFloat w) { return x0 + w * (CGFloat)fminf(fmaxf((db + 60) / 60, 0), 1); }
+- (void)drawRect:(NSRect)r {
+    (void)r;
+    CGFloat x0 = 154 + 2, w = 84, h = 4, y = 15 - h / 2;                // the slider track's place and height
+    [[NSColor colorWithWhite:1 alpha:0.18] setFill];
+    [[NSBezierPath bezierPathWithRoundedRect:NSMakeRect(x0, y, w, h) xRadius:2 yRadius:2] fill];
+    CGFloat xe = LevelX(_db, x0, w);
+    if (xe > x0 + 0.5) {                                                 // green to −12, amber to −3, red above
+        NSBezierPath *clip = [NSBezierPath bezierPathWithRoundedRect:NSMakeRect(x0, y, xe - x0, h) xRadius:2 yRadius:2];
+        [NSGraphicsContext saveGraphicsState]; [clip addClip];
+        [NSColor.systemGreenColor setFill]; NSRectFill(NSMakeRect(x0, y, LevelX(-12, x0, w) - x0, h));
+        [NSColor.systemYellowColor setFill]; NSRectFill(NSMakeRect(LevelX(-12, x0, w), y, LevelX(-3, x0, w) - LevelX(-12, x0, w), h));
+        [NSColor.systemRedColor setFill]; NSRectFill(NSMakeRect(LevelX(-3, x0, w), y, x0 + w - LevelX(-3, x0, w), h));
+        [NSGraphicsContext restoreGraphicsState];
+    }
+    if (_hold > -60) {                                                   // peak hold
+        CGFloat xh = LevelX(_hold, x0, w);
+        [(_hold > -3 ? NSColor.systemRedColor : [NSColor colorWithWhite:1 alpha:0.85]) setFill];
+        NSRectFill(NSMakeRect(round(xh) - 1, y - 2, 1.5, h + 4));
+    }
+}
+@end
 
 // A menu row that keeps the menu open when clicked (a normal NSMenuItem always closes it).
 // It draws its NSMenuItem - title, check mark, indentation, key equivalent, highlight - the
@@ -344,7 +420,7 @@ static void SyncMenu(NSMenu *old, NSMenu *now) {
 - (void)buildInto:(NSMenu *)m {
     [m removeAllItems];
     self.stateItem = [self add:m title:@"Mona" action:nil tag:0 checked:NO];
-    self.levelItem = [self add:m title:LevelText(-200) action:nil tag:0 checked:NO];
+    self.levelItem = [self add:m title:@"" action:nil tag:0 checked:NO]; self.levelItem.view = [MonaLevelRow new];
     [m addItem:[NSMenuItem separatorItem]];
     {   // the app window: microphone, apps, effects, plugins
         NSMenuItem *open = [self add:m title:L(@"Открыть Mona", @"Open Mona") action:@selector(openSettings:) tag:0 checked:NO];
@@ -409,8 +485,7 @@ static void SyncMenu(NSMenu *old, NSMenu *now) {
 - (void)refresh {
     NSString *text = StateText([NSString stringWithUTF8String:mona_state()]);
     self.stateItem.title = [@"Mona — " stringByAppendingString:text];
-    self.levelItem.title = LevelText(mona_level_db());
-    self.levelItem.hidden = ![[NSString stringWithUTF8String:mona_state()] hasPrefix:@"running"];
+    self.levelItem.hidden = !mona_enabled();        // always there while Mona is on: an open menu runs the mic (MonaLevelRow)
     self.item.button.appearsDisabled = !mona_enabled();
     if (self.recItem) {
         double sec = mona_record_seconds();

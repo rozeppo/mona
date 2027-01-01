@@ -195,13 +195,20 @@ static float Parse(Unit u, NSString *t) {
     return v;
 }
 static BOOL LogScale(const chain_key *k, Unit u) { return (u == U_HZ || u == U_MS) && k->min > 0; }
+// A range around 0 that is not symmetric (MAKEUP, DRIVE: −12…24) turns as studio gear does: 0 straight up, on
+// the middle tick; the left half covers min…0, the right half 0…max.
+static BOOL SplitScale(const chain_key *k, Unit u) { return !LogScale(k, u) && k->min < 0 && k->max > 0 && k->min != -k->max; }
 static float FracOf(const chain_key *k, Unit u, float v) {
-    float f = LogScale(k, u) ? logf(v / k->min) / logf(k->max / k->min) : (v - k->min) / (k->max - k->min);
+    float f = LogScale(k, u) ? logf(v / k->min) / logf(k->max / k->min)
+            : SplitScale(k, u) ? (v < 0 ? 0.5f * (v - k->min) / -k->min : 0.5f + 0.5f * v / k->max)
+            : (v - k->min) / (k->max - k->min);
     return fminf(fmaxf(f, 0), 1);
 }
 static float ValOf(const chain_key *k, Unit u, float f) {
     f = fminf(fmaxf(f, 0), 1);
-    float v = LogScale(k, u) ? k->min * powf(k->max / k->min, f) : k->min + (k->max - k->min) * f;
+    float v = LogScale(k, u) ? k->min * powf(k->max / k->min, f)
+            : SplitScale(k, u) ? (f < 0.5f ? k->min * (1 - 2 * f) : k->max * (2 * f - 1))
+            : k->min + (k->max - k->min) * f;
     switch (u) {                                     // tidy steps, like hardware detents
     case U_HZ: case U_MS: v = v >= 100 ? roundf(v) : v >= 10 ? roundf(v * 10) / 10 : roundf(v * 100) / 100; break;
     case U_DB: v = roundf(v * 10) / 10; break;
@@ -502,7 +509,10 @@ static NSImage *KnobBody(CGFloat d) {
         double a0 = 225 * M_PI / 180, a1 = -45 * M_PI / 180;
         Text(Short(self.unit, k->min, sym), NSMakePoint(c.x + rl * cos(a0) - 2, c.y + rl * sin(a0) - 9), lf, ink, 2, 0);
         Text(Short(self.unit, k->max, sym), NSMakePoint(c.x + rl * cos(a1) + 2, c.y + rl * sin(a1) - 9), lf, ink, 0, 0);
-        if (bip && ![self valueShown]) Text(@"−0+", NSMakePoint(c.x, c.y + R + (self.dia >= 50 ? 12 : 8)), F(9, NSFontWeightSemibold), ink, 1, 0.5);
+        if (bip && ![self valueShown]) {                                  // "−0+" where 0 really is (MAKEUP −12…24: 0 is left of the top)
+            double a0 = (225 - 270 * FracOf(k, self.unit, 0)) * M_PI / 180; CGFloat rl = R + (self.dia >= 50 ? 12 : 8);
+            Text(sym ? @"−0+" : @"0", NSMakePoint(c.x + rl * cos(a0), c.y + rl * sin(a0)), F(9, NSFontWeightSemibold), ink, 1, 0.5);
+        }
         }
     }
     CGFloat pad = self.dia * 0.75;
@@ -2689,8 +2699,9 @@ static BOOL gSynthSpec;                                // tests: the analyser ke
     for (int db = -12; db > lo; db -= 12) {
         [RGB(0xffffff, 0.05) setFill]; FillOver(NSMakeRect(pl.origin.x, round(Y(db)), pl.size.width, 1));
     }
-    // history, newest at the right edge
+    // history, newest at the right edge; kept inside the plot (OUT above 0 dB, with makeup, ran up under the legend)
     if (_count > 1) {
+        CGContextSaveGState(g); CGContextClipToRect(g, pl);
         CGFloat step = pl.size.width / (TR_N - 1), x0 = NSMaxX(pl) - step * (_count - 1);
         float *series[2] = {_in, _out};
         for (int s = 0; s < 2; s++) {
@@ -2713,13 +2724,14 @@ static BOOL gSynthSpec;                                // tests: the analyser ke
             NSBezierPath *gl = [NSBezierPath bezierPath];
             for (int i = 0; i < _count; i++) {
                 int idx = (_head - _count + i + TR_N) % TR_N;
-                NSPoint q = NSMakePoint(x0 + step * i, NSMaxY(pl) - pl.size.height * fminf(_gr[idx], -lo) / -lo);
+                NSPoint q = NSMakePoint(x0 + step * i, NSMaxY(pl) - 1.5 - (pl.size.height - 1.5) * fminf(_gr[idx], -lo) / -lo);   // 0 dB just under the edge: the whole line shows
                 if (i == 0) [gl moveToPoint:q]; else [gl lineToPoint:q];
             }
             CGContextSaveGState(g); CGContextSetShadowWithColor(g, CGSizeZero, 4, RGB(0xe0544a, 0.7).CGColor);
             [RGB(0xe8574c, 1) setStroke]; gl.lineWidth = 1.6; [gl stroke];
             CGContextRestoreGState(g);
         }
+        CGContextRestoreGState(g);
     }
     for (int db = -12; db > lo; db -= 12)                                 // scale numbers over the graph
         Text([NSString stringWithFormat:@"%d", db], NSMakePoint(NSMaxX(pl) - 2, Y(db) + 2), F(8, NSFontWeightSemibold), RGB(0xb9b4a6, 0.9), 2, 1);
@@ -3906,6 +3918,7 @@ static void Row(NSArray<NSView *> *views, CGFloat x0, CGFloat x1, CGFloat yTop) 
 @property (strong) NSMutableArray<NSData *> *undoStack, *redoStack;
 @property (copy) NSString *userPreset;     // user preset last loaded (until the next edit)
 @property (strong) id keyMonitor;
+@property (strong) id titleMonitor;
 @property (strong) MKLed *bypass, *vuGR, *vuOut, *gateOpen, *dsPower;
 @property (strong) MKMeter *inMeter, *outMeter, *compGR, *dsGR;
 @property (strong) MKKnob *outKnob, *model, *panKnob;
@@ -3997,6 +4010,7 @@ static NSString *Readout(ReadoutHold *h, float db, BOOL live, double now) {
 
 - (NSString *)chainTarget { return [self.target isEqual:@"setup"] ? @"voice" : self.target; }
 - (chain_params *)P { return chain_find(&_f, self.chainTarget.UTF8String, true); }
+- (BOOL)isApp { return chain_is_app(self.chainTarget.UTF8String); }
 - (chain_entry *)E { return chain_entry_find(&_f, self.chainTarget.UTF8String, true); }
 - (void)reload { mona_chains_load(&_f); _mtime = mona_chains_mtime(); }
 - (void)flush {
@@ -4481,6 +4495,28 @@ static int gInkChecked;
     [[NSFileManager defaultManager] removeItemAtPath:[PresetDir() stringByAppendingPathComponent:@"Test preset.plugins"] error:nil];
     [self fillPresets];
     CHECK(![[self userPresets] containsObject:@"Test preset"] && ![self.preset.menu itemWithTitle:@"★ Test preset"], "preset removed from the menu");
+    {   // a double click on the top strip zooms the window and back, as any Mac title bar (real events through the queue)
+        NSWindow *win = self.window; [win makeKeyAndOrderFront:nil];
+        NSString *act = [[NSUserDefaults standardUserDefaults] persistentDomainForName:NSGlobalDomain][@"AppleActionOnDoubleClick"];
+        BOOL zoomWanted = !act || [act isEqual:@"Maximize"] || [act isEqual:@"Fill"];
+        NSRect before = win.frame;
+        void (^dbl)(NSPoint) = ^(NSPoint pt) {
+            for (int c = 1; c <= 2; c++) for (int k = 0; k < 2; k++)
+                [NSApp postEvent:[NSEvent mouseEventWithType:k ? NSEventTypeLeftMouseUp : NSEventTypeLeftMouseDown location:pt modifierFlags:0 timestamp:NSProcessInfo.processInfo.systemUptime windowNumber:win.windowNumber context:nil eventNumber:0 clickCount:c pressure:k ? 0 : 1] atStart:NO];
+            NSDate *end = [NSDate dateWithTimeIntervalSinceNow:0.8];        // pump the queue as the app's run loop does
+            for (NSEvent *ev; (ev = [NSApp nextEventMatchingMask:NSEventMaskAny untilDate:end inMode:NSDefaultRunLoopMode dequeue:YES]) || end.timeIntervalSinceNow > 0; ) if (ev) [NSApp sendEvent:ev];
+        };
+        NSPoint top = NSMakePoint(NSWidth(self.root.bounds) / 2, NSHeight(self.root.bounds) - 10);
+        dbl(top);
+        if (zoomWanted) {
+            CHECK(!NSEqualRects(win.frame, before), "double click on the title strip zooms the window");
+            dbl(NSMakePoint(NSWidth(win.frame) / 2, NSHeight(win.frame) - 10));   // the window is taller now (its views follow a beat later)
+            CHECK(NSEqualRects(win.frame, before), "a second double click puts it back");
+        }
+        NSRect f2 = win.frame; dbl(NSMakePoint(NSWidth(self.root.bounds) / 2, NSHeight(self.root.bounds) / 2));
+        CHECK(NSEqualRects(win.frame, f2), "a double click in the panels does not zoom");
+        [win setFrame:before display:YES];
+    }
     printf("%s\n", fails ? "selftest FAILED" : "all selftest checks passed");
     return fails == 0;
     #undef CHECK
@@ -5058,6 +5094,24 @@ static NSString *KnobHelp(NSString *key) {
     for (NSButton *b in @[self.undoBtn, self.redoBtn]) { b.bezelStyle = NSBezelStyleRounded; [self.root addSubview:b]; }
     [self updateHistoryButtons];
     __weak MonaSettings *ws = self;
+    // The content reaches under the title bar (full-size content view), so a double click there came to our views
+    // and the system never zoomed. A double click in the top strip, off any control, does what System Settings →
+    // Desktop & Dock → "Double-click a window's title bar to" says: zoom (default) / fill, minimize, or nothing.
+    self.titleMonitor = [NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskLeftMouseDown handler:^NSEvent *(NSEvent *e) {
+        MonaSettings *s = w; NSWindow *win = s.window;
+        if (!s || e.window != win || e.clickCount != 2) return e;
+        NSView *cv = win.contentView;
+        NSPoint p = [cv convertPoint:e.locationInWindow fromView:nil];
+        CGFloat bar = NSHeight(cv.bounds) - NSMaxY(win.contentLayoutRect); if (bar < 1) bar = 28;   // the title bar's height
+        if ((cv.isFlipped ? p.y : NSHeight(cv.bounds) - p.y) > bar) return e;   // the root is flipped: y counts from the top
+        NSView *hit = [cv hitTest:p];
+        for (NSView *v = hit; v; v = v.superview) if ([v isKindOfClass:NSControl.class]) return e;   // a button up there keeps its click
+        NSString *act = [[NSUserDefaults standardUserDefaults] persistentDomainForName:NSGlobalDomain][@"AppleActionOnDoubleClick"];
+        if ([act isEqual:@"Minimize"]) [win performMiniaturize:nil];
+        else if ([act isEqual:@"None"] || [act isEqual:@"Do Nothing"]) return e;
+        else [win zoom:nil];
+        return nil;
+    }];
     self.keyMonitor = [NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskKeyDown handler:^NSEvent *(NSEvent *e) {
         MonaSettings *me = ws;
         return me && e.window == me.window && ([me historyKey:e] || [me.chain key:e]) ? nil : e;
@@ -5457,7 +5511,7 @@ static NSString *KnobHelp(NSString *key) {
             float q = (float)fmin(fmax(f / fmax(fh - fl, 1), 0.3), 8), g = fmaxf(fminf(bv, 12), -12);
             chain_params *p = [self P]; int b = FreeBand(p); if (b < 0) break;
             NSString *pre = [NSString stringWithFormat:@"eq%d.", b + 1];
-            for (size_t ki = 0; ki < CHAIN_NKEYS; ki++) if (!strncmp(kChainKeys[ki].key, pre.UTF8String, pre.length)) [self set:@(kChainKeys[ki].key) value:kChainKeys[ki].def];
+            for (size_t ki = 0; ki < CHAIN_NKEYS; ki++) if (!strncmp(kChainKeys[ki].key, pre.UTF8String, pre.length)) [self set:@(kChainKeys[ki].key) value:chain_key_def(&kChainKeys[ki], [self isApp])];
             [self set:[pre stringByAppendingString:@"type"] value:EQ_BELL]; [self set:[pre stringByAppendingString:@"hz"] value:(float)f];
             [self set:[pre stringByAppendingString:@"q"] value:q]; [self set:[pre stringByAppendingString:@"db"] value:roundf(g * 10) / 10];
             [self set:[pre stringByAppendingString:@"on"] value:1];
@@ -5592,7 +5646,7 @@ static BOOL ABKey(const chain_key *k) { return (!strncmp(k->key, "eq", 2) || !st
     chain_params *p = [self P];
     for (size_t i = 0; i < CHAIN_NKEYS; i++)
         for (NSString *px in prefixes)
-            if (!strncmp(kChainKeys[i].key, px.UTF8String, px.length)) { *chain_field(p, &kChainKeys[i]) = kChainKeys[i].def; break; }
+            if (!strncmp(kChainKeys[i].key, px.UTF8String, px.length)) { *chain_field(p, &kChainKeys[i]) = chain_key_def(&kChainKeys[i], [self isApp]); break; }
     p->eq_solo = 0;
     _dirty = YES; [self flush]; [self sync];
 }
@@ -6437,7 +6491,7 @@ static NSString *PluginStatePath(uint32_t pid) { char p[1200]; ph_state_path(pid
     if ([self.userPreset isEqual:name]) self.userPreset = nil;
     [self fillPresets]; [self sync];
 }
-- (void)resetAll:(id)s { (void)s; [self record]; chain_defaults([self P]); _dirty = YES; [self flush]; [self sync]; }
+- (void)resetAll:(id)s { (void)s; [self record]; chain_defaults_for([self P], [self isApp]); _dirty = YES; [self flush]; [self sync]; }
 - (void)pick:(NSString *)k {
     if (self.target && [self P]->eq_solo != 0) { [self P]->eq_solo = 0; _dirty = YES; }
     [self flush];
@@ -6572,9 +6626,11 @@ static NSString *AppSub(NSString *b, BOOL playing, NSDictionary *spec, BOOL fx, 
             for (int b = 0; b < MM_BANDS; b++) { dyn[b] = mm->eq_dyn[b]; lvl[b] = mm->eq_lvl[b]; }
         }
         NSMutableArray<NSString *> *listen = [NSMutableArray array];    // playing apps with no tap of their own: the bridge listens
+        if ([self.target isEqual:@"setup"]) outDb = ns - mm->mix_t < 400000000ull ? DB(mm->mix_pk) : -120;   // setup: what the microphone sends (voice + apps), also while the voice is silent
         for (NSDictionary *r in self.side.rows) {
             NSString *k = r[@"key"]; float lv = -120; BOOL tapped = NO;
             if ([k isEqual:@"voice"]) lv = alive ? DB(mm->out_pk) : -120;
+            else if ([k isEqual:@"setup"]) lv = ns - mm->mix_t < 400000000ull ? DB(mm->mix_pk) : -120;   // the voice and the apps sent to it
             else for (int i = 0; i < MM_ENTRIES; i++) {
                 const mm_entry *e = &mm->e[i];
                 if (ns - e->t > 400000000ull || strcmp(e->bundle, k.UTF8String)) continue;
