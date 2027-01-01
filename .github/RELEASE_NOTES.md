@@ -1,4 +1,9 @@
-**Что нового в 1.4.5**
+**Что нового в 1.4.6**
+
+- Проверка обновлений в меню больше не пропадает: после «последняя версия» есть «Проверить снова», а при открытии меню Mona сама проверяет обновления
+- Обновления находятся, даже когда GitHub ограничивает число запросов с твоего адреса
+
+**В 1.4.5**
 
 - Громкость каждой играющей программы видна слева в реальном времени — даже без эффектов (звук программы при этом не меняется)
 - Исправлено: цифры уровня в шапке обрезались в узком окне
@@ -17,7 +22,12 @@
 - Всё выровнено по центру: надписи, крестики, стрелки, шапки панелей
 - Исправлено: MUTE и TO MIC на странице программы не нажимались; в списке слева понятно, кто слышит программу
 
-**What's new in 1.4.5**
+**What's new in 1.4.6**
+
+- The menu's update check no longer disappears: after "up to date" there is "Check again", and opening the menu checks by itself
+- Updates are found even when GitHub rate-limits your address
+
+**In 1.4.5**
 
 - Every playing app's level shows live in the sidebar, also with no effects on (its sound is not changed)
 - Fixed: the level numbers in the header were cut in a narrow window

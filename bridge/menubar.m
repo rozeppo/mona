@@ -393,9 +393,10 @@ static void SyncMenu(NSMenu *old, NSMenu *now) {
         case MonaUpdateFailed:
             [self add:m title:mona_update_error() ?: @"" action:nil tag:0 checked:NO];
             [self add:m title:L(@"Проверить обновления", @"Check for updates") action:@selector(checkUpdates:) tag:0 checked:NO]; break;
-        case MonaUpdateCurrent:
-            if (self.updateAsked) { [self add:m title:[NSString stringWithFormat:L(@"Mona %@ — последняя версия", @"Mona %@ is up to date"), mona_update_current()] action:nil tag:0 checked:NO]; break; }
-            /* fall through */
+        case MonaUpdateCurrent:                                         // the answer, and always a way to ask again
+            if (self.updateAsked) [self add:m title:[NSString stringWithFormat:L(@"Mona %@ — последняя версия", @"Mona %@ is up to date"), mona_update_current()] action:nil tag:0 checked:NO];
+            [self add:m title:self.updateAsked ? L(@"Проверить снова", @"Check again") : L(@"Проверить обновления", @"Check for updates") action:@selector(checkUpdates:) tag:0 checked:NO];
+            break;
         default: [self add:m title:L(@"Проверить обновления", @"Check for updates") action:@selector(checkUpdates:) tag:0 checked:NO]; break;
         }
         [m addItem:[NSMenuItem separatorItem]];
@@ -423,7 +424,15 @@ static void SyncMenu(NSMenu *old, NSMenu *now) {
                                             : self.stateItem.title;
 }
 
-- (void)menuNeedsUpdate:(NSMenu *)menu { if (menu == self.menu) [self rebuildMenu]; }
+- (void)menuNeedsUpdate:(NSMenu *)menu {
+    if (menu != self.menu) return;
+    // Opening the menu asks GitHub again when the last answer is over 15 minutes old: a release that came out after
+    // the twice-a-day check shows at once (one request; the line says "Checking…" and updates itself).
+    MonaUpdateState s = mona_update_state();
+    if (mona_update_repo() && (s == MonaUpdateCurrent || s == MonaUpdateFailed || s == MonaUpdateIdle) && CFAbsoluteTimeGetCurrent() - mona_update_checked_at() > 15 * 60)
+        mona_update_check();
+    [self rebuildMenu];
+}
 
 // ------------------------------------------------------------------ actions
 
@@ -526,6 +535,13 @@ int mona_menu_dump(const char *lang) {
         c.menu = [NSMenu new];
         c.menu.autoenablesItems = NO;
         [c rebuildMenu];
+        if (getenv("MONA_MENU_OPEN")) {                          // tests: open the menu (asks GitHub), wait for the answer
+            [c menuNeedsUpdate:c.menu];
+            for (int i = 0; i < 300 && (mona_update_state() == MonaUpdateChecking || mona_update_state() == MonaUpdateIdle); i++)
+                [[NSRunLoop mainRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.1]];
+            if (getenv("MONA_MENU_ASKED")) c.updateAsked = YES;
+            [c rebuildMenu];
+        }
         DumpMenu(c.menu, 0);
         const char *vs = getenv("MONA_MENU_SNAPSHOT");       // README / tests: the real menu items, rendered offscreen (never pops the menu)
         if (vs) {

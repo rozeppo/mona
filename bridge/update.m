@@ -22,9 +22,12 @@ static NSString *U(NSString *ru, NSString *en) {
     if (ru_ < 0) { NSString *l = [NSLocale preferredLanguages].firstObject ?: @"en"; ru_ = [l hasPrefix:@"ru"] || [l hasPrefix:@"uk"] || [l hasPrefix:@"be"] || [l hasPrefix:@"kk"]; }
     return ru_ ? ru : en;
 }
+static double gCheckedAt;
+double mona_update_checked_at(void) { return gCheckedAt; }
 static void set(MonaUpdateState s, NSString *err) {
     dispatch_async(dispatch_get_main_queue(), ^{
         gState = s; if (s == MonaUpdateFailed) gError = err;
+        if (s == MonaUpdateCurrent || s == MonaUpdateAvailable || s == MonaUpdateFailed) gCheckedAt = CFAbsoluteTimeGetCurrent();
         [[NSNotificationCenter defaultCenter] postNotificationName:MonaUpdateChanged object:nil];
     });
 }
@@ -96,6 +99,33 @@ static NSString *ApiURL(NSString *repo) {
     return t ? @(t) : [NSString stringWithFormat:@"https://api.github.com/repos/%@/releases/latest", repo];
 }
 
+// The API allows 60 requests an hour per address, shared by everyone behind it (a provider, a VPN, an office).
+// Without it: github.com/<repo>/releases/latest redirects to .../releases/tag/vX.Y.Z, and the release's files sit
+// at .../releases/download/vX.Y.Z/<name>. The package is then checked against the release's SHA256SUMS.txt, as
+// when the API gives no digest; only "what's new" is missing.
+static NSString *PageURL(NSString *repo) {
+    const char *t = getenv("MONA_UPDATE_PAGE");                         // tests
+    return t ? @(t) : [NSString stringWithFormat:@"https://github.com/%@/releases/latest", repo];
+}
+static void CheckByPage(NSString *repo) {
+    NSMutableURLRequest *q = Req(PageURL(repo)); q.HTTPMethod = @"HEAD"; [q setValue:@"text/html" forHTTPHeaderField:@"Accept"];
+    [[[NSURLSession sharedSession] dataTaskWithRequest:q completionHandler:^(NSData *d, NSURLResponse *r, NSError *e) {
+        (void)d;
+        NSString *path = r.URL.path ?: @"";                             // after the redirect: /<repo>/releases/tag/<tag>
+        NSRange m = [path rangeOfString:@"/releases/tag/"];
+        NSString *tag = m.location != NSNotFound ? [path substringFromIndex:NSMaxRange(m)].stringByRemovingPercentEncoding : nil;
+        if (e || !tag.length || [tag containsString:@"/"]) {
+            set(MonaUpdateFailed, e ? U(@"Нет связи с GitHub", @"Can't reach GitHub") : U(@"GitHub не отдал выпуск", @"No release on GitHub")); return;
+        }
+        NSString *v = [tag hasPrefix:@"v"] ? [tag substringFromIndex:1] : tag;
+        NSString *base = [NSString stringWithFormat:@"https://github.com/%@/releases/download/%@/", repo, tag];
+        dispatch_async(dispatch_get_main_queue(), ^{
+            gLatest = v; gPkgURL = [base stringByAppendingString:@"Mona.pkg"]; gPkgSHA = nil; gSumsURL = [base stringByAppendingString:@"SHA256SUMS.txt"]; gNotes = nil;
+            set(mona_version_cmp(v, mona_update_current()) > 0 ? MonaUpdateAvailable : MonaUpdateCurrent, nil);
+        });
+    }] resume];
+}
+
 void mona_update_check(void) {
     NSString *repo = mona_update_repo();
     if (!repo || gState == MonaUpdateChecking || gState == MonaUpdateDownloading || gState == MonaUpdateInstalling) return;
@@ -104,7 +134,9 @@ void mona_update_check(void) {
         NSInteger code = [r isKindOfClass:NSHTTPURLResponse.class] ? ((NSHTTPURLResponse *)r).statusCode : 200;
         NSDictionary *j = d && code == 200 ? [NSJSONSerialization JSONObjectWithData:d options:0 error:nil] : nil;
         if (![j isKindOfClass:NSDictionary.class] || ![j[@"tag_name"] isKindOfClass:NSString.class]) {
-            set(MonaUpdateFailed, e ? U(@"Нет связи с GitHub", @"Can't reach GitHub") : U(@"GitHub не отдал выпуск", @"No release on GitHub")); return;
+            if (e) { set(MonaUpdateFailed, U(@"Нет связи с GitHub", @"Can't reach GitHub")); return; }
+            CheckByPage(repo);                                          // the API refused (its 60 an hour per address): the web page
+            return;
         }
         NSString *tag = j[@"tag_name"], *v = [tag hasPrefix:@"v"] ? [tag substringFromIndex:1] : tag, *pkg = nil, *sha = nil, *sums = nil;
         for (NSDictionary *a in j[@"assets"]) {

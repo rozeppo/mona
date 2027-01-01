@@ -17,6 +17,7 @@ NSString *mona_update_error(void);                 // why it failed, in the user
 NSString *mona_update_notes(void);                 // the latest release's "what's new" points in the user's language, one per line; nil if none
 double mona_update_progress(void);                 // 0..1 while downloading
 void mona_update_check(void);                      // ask GitHub (async)
+double mona_update_checked_at(void);               // when the last check ended (CFAbsoluteTime), 0: never
 void mona_update_install(void);                    // download, verify, install (macOS asks for the password)
 void mona_update_schedule(void);                   // check now and then every 12 hours (menu bar app)
 int mona_version_cmp(NSString *a, NSString *b);    // -1, 0, 1 by numeric parts: "1.10" > "1.9"

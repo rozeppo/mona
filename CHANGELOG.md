@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.4.6 — 2027-01-01
+
+- Menu bar: "Check for updates" no longer disappears. After a check said "Mona X is up to date" the menu kept only that grey line, with no way to ask again, so a release that came out later stayed invisible until the twice-a-day check. Now a "Check again" line always follows, and opening the menu asks GitHub by itself when the last answer is over 15 minutes old. `MONA_MENU_OPEN=1 mona menu-dump` tests it.
+- Updates work when GitHub's API says no: it allows 60 requests an hour per address, shared by everyone behind it (a provider, a VPN, an office), and then the check failed with "No release on GitHub". Now the check falls back to the release page (`github.com/<repo>/releases/latest` redirects to the latest tag) and takes Mona.pkg and SHA256SUMS.txt from that release; the package is verified against the sums file as before. Only "what's new" is missing on that path. Checked live with the API limit used up: 1.4.2 sees 1.4.5, downloads and verifies it.
+
 ## 1.4.5 — 2027-01-01
 
 - **Live level for every playing app** in the sidebar (and on its page's OUTPUT meter), also with no effects on. Such an app had no tap (nothing of Mona touches its sound), so it showed no level. Now, while the settings window is open, it names the apps that play without a tap of their own (`peek_want` in meters.bin); the bridge gives each an unmuted private tap that only measures (no output device, the sound is not changed or delayed) and writes its level to `peek[]`. The taps go when the window closes (3 s) or the app stops; up to 12 at once. Apps with effects, a volume or a route are measured where they already are.
