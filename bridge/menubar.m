@@ -440,7 +440,11 @@ static void SyncMenu(NSMenu *old, NSMenu *now) {
     // ---- volume of each app on the Mac's output, right in the menu
     if (@available(macOS 14.2, *)) {
         NSMutableArray *rows = [NSMutableArray array];
-        for (NSDictionary *e in AudioApps()) if (rows.count < 10) [rows addObject:e];
+        const char *fixed = getenv("MONA_MENU_APPS");                   // README pictures: a chosen list instead of what runs now
+        if (fixed) for (NSString *b in [@(fixed) componentsSeparatedByString:@","]) {
+            NSURL *u = [[NSWorkspace sharedWorkspace] URLForApplicationWithBundleIdentifier:b];
+            if (u) [rows addObject:@{@"bundle": b, @"name": [[[NSFileManager defaultManager] displayNameAtPath:u.path] stringByDeletingPathExtension]}];
+        } else for (NSDictionary *e in AudioApps()) if (rows.count < 10) [rows addObject:e];
         if (rows.count) {
             [self header:m title:L(@"Громкость программ", @"App volume")];
             for (NSDictionary *e in rows) {

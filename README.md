@@ -74,8 +74,8 @@ The menu keeps what you reach for often. Everything you set once is in the windo
     <td>Running · Ready · Off · Interface not connected</td>
   </tr>
   <tr>
-    <td><strong>Level</strong></td>
-    <td>Live input meter, so you can see your voice arriving</td>
+    <td><strong>Microphone</strong></td>
+    <td>A live meter of what Mona's microphone sends: your voice plus the apps you send into it, named underneath ("+ Google Chrome")</td>
   </tr>
   <tr>
     <td><strong>Open Mona</strong></td>

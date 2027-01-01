@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- README: the menu picture shows the new microphone row (live level, "+ Google Chrome" underneath); `MONA_MENU_APPS=bundle,…` sets the menu's app list for such pictures.
+
 ## 1.4.7 — 2027-01-01
 
 - Compressor display: the level history and the GR line are kept inside the plot. With makeup the OUT trace went above 0 dB and ran up under the legend, and at 0 dB of reduction the GR line sat on the plot's edge, half of it outside; it now sits just under the edge.
