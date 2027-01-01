@@ -439,3 +439,72 @@ void mona_routes_stats(uint32_t *calls, float *peak) {
     *calls = atomic_exchange(&gRouteCalls, 0);
     uint32_t b = atomic_exchange(&gRoutePeakBits, 0); memcpy(peak, &b, 4);
 }
+
+// ------------------------------------------------------------------ listening taps (sidebar levels)
+// An app that plays with no effects, at 100 % and not into the mic has no tap: nothing of Mona touches its sound.
+// While the settings window is open it names such apps (peek_want); each gets an unmuted private tap that only
+// measures (no output device, nothing changed, no latency added), and its level goes to peek[]. An app that already
+// has a mix or a route is measured there; so it is skipped here.
+typedef struct { TapRig rig; char bundle[128]; int slot; double rate; } Peek;
+static Peek gP[MM_PEEKS];
+
+static OSStatus peek_proc(AudioObjectID dev, const AudioTimeStamp *now, const AudioBufferList *in, const AudioTimeStamp *it,
+                          AudioBufferList *out, const AudioTimeStamp *ot, void *ctx) {
+    (void)dev; (void)now; (void)it; (void)out; (void)ot;
+    Peek *p = ctx; mona_meters *mm = gMM;
+    const AudioBuffer *b = tap_buffer(in);
+    if (!mm || !b || !b->mData || !b->mNumberChannels) return noErr;
+    UInt32 nch = b->mNumberChannels, frames = b->mDataByteSize / (4 * nch);
+    const float *x = b->mData; float pk = 0;
+    for (UInt32 i = 0; i < frames * nch; i++) pk = fmaxf(pk, fabsf(x[i]));
+    mm_peek *e = &mm->peek[p->slot];
+    mm_peak(&e->pk, pk, frames, (float)p->rate);
+    e->t = mm_now();
+    return noErr;
+}
+static void peek_stop(Peek *p) {
+    if (!p->bundle[0]) return;
+    rig_destroy(&p->rig);
+    if (gMM) memset(&gMM->peek[p->slot], 0, sizeof(mm_peek));
+    p->bundle[0] = 0;
+}
+static bool tapped_elsewhere(const char *bundle) {
+    for (int i = 0; i < MAX_APPS; i++) if (gA[i].key[0] && !strcmp(gA[i].bundle, bundle)) return true;
+    for (int i = 0; i < MAX_ROUTES; i++) if (gR[i].key[0] && !strcmp(gR[i].bundle, bundle)) return true;
+    return false;
+}
+void mona_peeks_update(void) {
+    if (@available(macOS 14.2, *)) {
+        mona_meters *mm = gMM;
+        bool on = mm && mm_ui_wants(mm);
+        char want[MM_PEEKS][128]; int nw = 0;
+        if (on) for (int i = 0; i < MM_PEEKS; i++) {
+            char b[128]; memcpy(b, mm->peek_want[i], sizeof b); b[127] = 0;
+            if (b[0] && !tapped_elsewhere(b)) { memcpy(want[nw], b, sizeof b); nw++; }
+        }
+        for (int i = 0; i < MM_PEEKS; i++) {                  // stop what is no longer wanted
+            if (!gP[i].bundle[0]) continue;
+            bool keep = false; for (int k = 0; k < nw; k++) if (!strcmp(want[k], gP[i].bundle)) keep = true;
+            if (!keep) peek_stop(&gP[i]);
+        }
+        int made = 0;
+        for (int k = 0; k < nw && made < 3; k++) {            // start the new ones (a few a second: each makes a device)
+            bool have = false; for (int i = 0; i < MM_PEEKS; i++) if (!strcmp(gP[i].bundle, want[k])) have = true;
+            if (have) continue;
+            int slot = -1; for (int i = 0; i < MM_PEEKS; i++) if (!gP[i].bundle[0]) { slot = i; break; }
+            if (slot < 0) break;
+            NSArray<NSNumber *> *objs = process_objects(@[@(want[k])]);
+            if (!objs.count) continue;
+            Peek *p = &gP[slot]; p->slot = slot; p->rate = 48000;
+            snprintf(mm->peek[slot].bundle, sizeof mm->peek[slot].bundle, "%s", want[k]);
+            mm->peek[slot].pk = 0; mm->peek[slot].t = 0;
+            if (!rig_create(&p->rig, objs, NO, nil, peek_proc, p)) { memset(&mm->peek[slot], 0, sizeof(mm_peek)); continue; }
+            Float64 sr = 0; UInt32 z = sizeof sr; AudioObjectPropertyAddress a = {kAudioDevicePropertyNominalSampleRate, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain};
+            if (!AudioObjectGetPropertyData(p->rig.agg, &a, 0, NULL, &z, &sr) && sr > 0) p->rate = sr;
+            snprintf(p->bundle, sizeof p->bundle, "%s", want[k]);
+            mm->peek[slot].rate = (float)p->rate;
+            made++;
+        }
+    }
+}
+void mona_peeks_stop(void) { for (int i = 0; i < MM_PEEKS; i++) peek_stop(&gP[i]); }

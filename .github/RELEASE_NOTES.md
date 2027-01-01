@@ -1,4 +1,9 @@
-**Что нового в 1.4.4**
+**Что нового в 1.4.5**
+
+- Громкость каждой играющей программы видна слева в реальном времени — даже без эффектов (звук программы при этом не меняется)
+- Исправлено: цифры уровня в шапке обрезались в узком окне
+
+**В 1.4.4**
 
 - Исправлено: прибор лампового компрессора светился, когда модуль выключен (щелчок по GR / OUTPUT зажигал его). Теперь он горит и двигается только при включённом компрессоре
 
@@ -12,7 +17,12 @@
 - Всё выровнено по центру: надписи, крестики, стрелки, шапки панелей
 - Исправлено: MUTE и TO MIC на странице программы не нажимались; в списке слева понятно, кто слышит программу
 
-**What's new in 1.4.4**
+**What's new in 1.4.5**
+
+- Every playing app's level shows live in the sidebar, also with no effects on (its sound is not changed)
+- Fixed: the level numbers in the header were cut in a narrow window
+
+**In 1.4.4**
 
 - Fixed: the tube compressor's meter lit up with the module off (clicking GR / OUTPUT switched it on). It now glows and moves only while the compressor is on
 

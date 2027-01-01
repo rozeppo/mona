@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.4.5 — 2027-01-01
+
+- **Live level for every playing app** in the sidebar (and on its page's OUTPUT meter), also with no effects on. Such an app had no tap (nothing of Mona touches its sound), so it showed no level. Now, while the settings window is open, it names the apps that play without a tap of their own (`peek_want` in meters.bin); the bridge gives each an unmuted private tap that only measures (no output device, the sound is not changed or delayed) and writes its level to `peek[]`. The taps go when the window closes (3 s) or the app stops; up to 12 at once. Apps with effects, a volume or a route are measured where they already are.
+- Fix: a narrow header meter cut its readout ("OUT −7.2 d"). It now falls back to the number alone, and the layout check tries the longest values ("−88.8 dB") on every page and size.
+
 ## 1.4.4 — 2027-01-01
 
 - Fix: the tube compressor's meter lit up with the module off. Clicking GR or OUTPUT switched its lamp on every time, and OUTPUT stayed lit while the module was off, so the meter went light and dark seemingly at random. Now it is lit, and its needle moves, only while the module (and Processing) is on; off, it is dark and the needle rests, on either scale.

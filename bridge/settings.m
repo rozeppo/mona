@@ -4198,6 +4198,15 @@ static int gInkChecked;
 }
 - (int)layoutCheckNamed:(NSString *)name {
     NSView *root = self.window.contentView;
+    int rbad = 0;
+    if (!self.inLabel.hidden) {                                        // the level readouts with their longest values must fit
+        NSString *si = _inVal, *so = _outVal; _inVal = _outVal = @"-88.8 dB"; [self showReadouts];
+        for (NSTextField *t in @[self.inLabel, self.outLabel]) {
+            CGFloat need = [t.stringValue sizeWithAttributes:@{NSFontAttributeName: t.font}].width;
+            if (need > t.frame.size.width - 4) { printf("  [%s] level readout cut: \"%s\" needs %.0f pt, has %.0f\n", name.UTF8String, t.stringValue.UTF8String, need, t.frame.size.width); rbad++; }
+        }
+        _inVal = si; _outVal = so; [self showReadouts];
+    }
     [root layoutSubtreeIfNeeded];
     if (getenv("MONA_LAYOUTCHECK_V")) printf("%s frame %s bounds %s\n", name.UTF8String, NSStringFromRect(root.frame).UTF8String, NSStringFromRect(root.bounds).UTF8String);
     gLCText = [NSMutableArray array]; gLC = YES;
@@ -4211,7 +4220,7 @@ static int gInkChecked;
         NSString *k = [NSString stringWithFormat:@"%@|%@", d[@"t"], NSStringFromRect(NSIntegralRect([d[@"r"] rectValue]))];
         if (![seen containsObject:k]) { [seen addObject:k]; [T addObject:d]; }
     }
-    int bad = 0;
+    int bad = rbad;
     for (NSDictionary *a in T) {
         NSRect r = NSInsetRect([a[@"r"] rectValue], 0.5, 1.5);           // glyph boxes carry some air above and below
         if ([a[@"cut"] boolValue]) { printf("  [%s] cut short: \"%s\"\n", name.UTF8String, [a[@"t"] UTF8String]); bad++; }
@@ -5953,8 +5962,11 @@ static NSString *ChanName(NSString *uid, int c) {
     NSString *iv = _inVal ?: @"−∞ dB", *ov = _outVal ?: @"−∞ dB";
     NSString *it = [@"INPUT  " stringByAppendingString:iv], *ot = [@"OUTPUT  " stringByAppendingString:ov];
     NSDictionary *fa = @{NSFontAttributeName: self.inLabel.font};
-    if ([it sizeWithAttributes:fa].width > self.inLabel.frame.size.width - 4) it = [@"IN  " stringByAppendingString:iv];
-    if ([ot sizeWithAttributes:fa].width > self.outLabel.frame.size.width - 4) ot = [@"OUT  " stringByAppendingString:ov];
+    CGFloat iw = self.inLabel.frame.size.width - 6, ow = self.outLabel.frame.size.width - 6;   // the field's own padding
+    if ([it sizeWithAttributes:fa].width > iw) it = [@"IN  " stringByAppendingString:iv];
+    if ([it sizeWithAttributes:fa].width > iw) it = iv;                  // a narrow meter: the number alone (the scale says IN)
+    if ([ot sizeWithAttributes:fa].width > ow) ot = [@"OUT  " stringByAppendingString:ov];
+    if ([ot sizeWithAttributes:fa].width > ow) ot = ov;
     if (![self.inLabel.stringValue isEqual:it]) self.inLabel.stringValue = it;
     if (![self.outLabel.stringValue isEqual:ot]) self.outLabel.stringValue = ot;
 }
@@ -6559,20 +6571,36 @@ static NSString *AppSub(NSString *b, BOOL playing, NSDictionary *spec, BOOL fx, 
             inDb = DB(mm->in_pk); outDb = DB(mm->out_pk); cgr = mm->comp_gr; tgr = mm->tube_gr; dgr = mm->ds_gr; gate = mm->gate; cin = mm->comp_in;
             for (int b = 0; b < MM_BANDS; b++) { dyn[b] = mm->eq_dyn[b]; lvl[b] = mm->eq_lvl[b]; }
         }
+        NSMutableArray<NSString *> *listen = [NSMutableArray array];    // playing apps with no tap of their own: the bridge listens
         for (NSDictionary *r in self.side.rows) {
-            NSString *k = r[@"key"]; float lv = -120;
+            NSString *k = r[@"key"]; float lv = -120; BOOL tapped = NO;
             if ([k isEqual:@"voice"]) lv = alive ? DB(mm->out_pk) : -120;
             else for (int i = 0; i < MM_ENTRIES; i++) {
                 const mm_entry *e = &mm->e[i];
                 if (ns - e->t > 400000000ull || strcmp(e->bundle, k.UTF8String)) continue;
-                lv = fmaxf(lv, DB(e->pk));
+                lv = fmaxf(lv, DB(e->pk)); tapped = YES;
                 if (!voice && [k isEqual:self.target]) {
                     outDb = fmaxf(outDb, DB(e->pk)); cgr = fmaxf(cgr, e->comp_gr); tgr = fmaxf(tgr, e->tube_gr);
                     for (int b = 0; b < MM_BANDS; b++) { if (fabsf(e->eq_dyn[b]) > fabsf(dyn[b])) dyn[b] = e->eq_dyn[b]; lvl[b] = fmaxf(lvl[b], e->eq_lvl[b]); }
                 }
             }
+            if (![k isEqual:@"voice"] && ![k isEqual:@"setup"] && !tapped) {
+                if ([r[@"playing"] boolValue] && listen.count < MM_PEEKS) [listen addObject:k];
+                for (int i = 0; i < MM_PEEKS; i++) {
+                    const mm_peek *pe = &mm->peek[i];
+                    if (ns - pe->t < 400000000ull && !strcmp(pe->bundle, k.UTF8String)) {
+                        lv = fmaxf(lv, DB(pe->pk));
+                        if (!voice && [k isEqual:self.target]) outDb = fmaxf(outDb, DB(pe->pk));   // its page's OUTPUT meter too
+                    }
+                }
+            }
             float old = self.side.levels[k] ? self.side.levels[k].floatValue : -120;
             if (fabsf(fmaxf(old, -60) - fmaxf(lv, -60)) > 1.5f) { self.side.levels[k] = @(lv); sideDirty = YES; }
+        }
+        mona_meters *mw = mm_open_ui();
+        if (mw) for (int i = 0; i < MM_PEEKS; i++) {
+            const char *b = i < (int)listen.count ? listen[i].UTF8String : "";
+            if (strcmp(mw->peek_want[i], b)) snprintf(mw->peek_want[i], sizeof mw->peek_want[i], "%s", b);
         }
         if (sideDirty) [self.side setNeedsDisplay:YES];
     }

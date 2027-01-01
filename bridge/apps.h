@@ -21,3 +21,6 @@ void mona_routes_stop(void);
 void mona_apps_set_chains(const chain_file *f);
 // IOProc cycles and input peak of all routes since the last call (diagnostics).
 void mona_routes_stats(uint32_t *calls, float *peak);
+// Listening taps for the sidebar levels (meters.h, MM_PEEKS): follow the window's list, once a second.
+void mona_peeks_update(void);
+void mona_peeks_stop(void);

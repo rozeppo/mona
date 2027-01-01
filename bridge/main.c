@@ -583,6 +583,7 @@ void mona_engine_tick(void) {
     if (time(NULL) != gE.lastStatus || reload) {
         mona_apps_update(gE.cfg.apps, gB.dstRate, gB.running && gE.cfg.apps[0]);
         mona_routes_update(gE.cfg.routes);
+        mona_peeks_update();
         mona_mon_update(gE.cfg.monitor, gB.dstRate, gB.running && gE.cfg.monitor[0]);
     }
     mona_rec_tick(gB.running && gE.cfg.record, gB.dstRate);
@@ -597,6 +598,7 @@ void mona_engine_tick(void) {
 void mona_engine_shutdown(void) {
     bridge_stop();
     mona_routes_stop();
+    mona_peeks_stop();
     mona_mon_stop();
     mona_rec_stop();
     write_status("stopped", "", &gE.cfg, 0, cm_mic_status());

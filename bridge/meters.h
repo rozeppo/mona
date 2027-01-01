@@ -9,7 +9,7 @@
 #include <string.h>
 
 #define MM_MAGIC   0x414e4f4du      // "MONA"
-#define MM_VERSION 7
+#define MM_VERSION 8
 #define MM_BANDS   24               // = CHAIN_BANDS
 #define MM_RING    8192             // processed voice, for the spectrum
 #define MM_ENTRIES 28               // 12 app mixes + 16 routes
@@ -38,6 +38,17 @@ typedef struct {
     float ring[MM_RING], pre[MM_RING];
 } mm_tap;
 
+// Listening only: the open settings window names apps that play but have no tap of their own (no effects,
+// volume 100 %, not in the mic), the bridge taps each without muting or changing it and writes its level here,
+// so the sidebar shows every playing app's level. Dropped when the window closes or the app stops.
+#define MM_PEEKS 12
+typedef struct {
+    char bundle[128];               // written by the bridge: whose level this is
+    float pk;                       // linear, decaying peak
+    float rate;
+    uint64_t t;                     // last write, ns
+} mm_peek;
+
 typedef struct {
     uint32_t magic, version, size, pad;
     uint64_t t;                     // last voice block, ns
@@ -57,6 +68,8 @@ typedef struct {
     mm_cmd cmd[MM_CMDS];
     _Atomic uint64_t ui_live;       // written by the open settings window every frame, ns: keeps the mic running
     mm_tap tap[MM_TAPS];
+    char peek_want[MM_PEEKS][128];  // written by the UI: apps to listen to ("" = free)
+    mm_peek peek[MM_PEEKS];         // written by the bridge
 } mona_meters;
 
 // Writer (bridge): creates the file. Reader (UI): read-only map, NULL until the bridge made it.
