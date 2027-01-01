@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.4.4 — 2027-01-01
+
+- Fix: the tube compressor's meter lit up with the module off. Clicking GR or OUTPUT switched its lamp on every time, and OUTPUT stayed lit while the module was off, so the meter went light and dark seemingly at random. Now it is lit, and its needle moves, only while the module (and Processing) is on; off, it is dark and the needle rests, on either scale.
+
 ## 1.4.3 — 2027-01-01
 
 - Everything sits level: labels were placed by their line box, which keeps room for descenders under the letters, so buttons, segments, menus, badges and chain chips had their text about a point high, and the chip's × sat low. Text is now centred by its capitals (`TextMid`), ×, ›, ‹ and ▾ are drawn as strokes on the exact middle, and each panel's header (ON lamp, title, DEFAULT, A/B/COPY/ANALYSER/FREEZE) shares the lamp's line. The layout check measures it: every button, segment, lamp, menu, chain chip part and header item is drawn alone at 4x and its ink (capital top to baseline) must sit within 0.5 pt of its middle line; 1 098 of them pass, and a 1 pt shift is caught.

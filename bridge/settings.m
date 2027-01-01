@@ -4385,6 +4385,15 @@ static int gInkChecked;
             [self pick:@"voice"];
         }
     }
+    {   // the tube's meter: dark while the module is off, whichever scale (GR / OUTPUT) is picked; lit when it is on
+        float m0 = [self P]->tube_model;
+        [self section:@"tube.model" on:NO]; [self flush]; [self sync];
+        [self vuMode:1]; BOOL outOff = !self.vu.lamp; [self vuMode:0]; BOOL grOff = !self.vu.lamp;
+        [self section:@"tube.model" on:YES]; [self flush]; [self sync];
+        [self vuMode:1]; BOOL outOn = self.vu.lamp; [self vuMode:0]; BOOL grOn = self.vu.lamp;
+        CHECK(outOff && grOff && outOn && grOn, "tube meter: dark while the module is off (GR and OUTPUT), lit when it is on");
+        [self set:@"tube.model" value:m0]; [self flush]; [self sync];
+    }
     {   // the chain: drag Reverb to the front, a plugin in front of the EQ; undo puts both back
         chain_entry *ce = [self E]; ce->nplug = 1; ce->plug[0] = (chain_plug){0x200, 'aufx', 'dely', 'appl', 1, CHAIN_STAGES};
         for (int i = 0; i < CHAIN_STAGES; i++) ce->p.ord[i] = i;
@@ -5930,8 +5939,12 @@ static NSString *ChanName(NSString *uid, int c) {
     [self.fxPanel setNeedsDisplay:YES];
     [self layout];
 }
+// The meter belongs to the tube compressor: lit, and its needle alive, only while the module is on (and Processing
+// is on). Off, it is dark and rests, in GR and in OUTPUT alike: choosing GR / OUTPUT changes the scale, not the power
+// (it used to light the lamp on every click, and OUTPUT stayed lit with the module off).
+- (BOOL)vuPowered { chain_params *p = [self P]; return p && p->on > 0.5f && p->tube_model >= 1; }
 - (void)vuMode:(int)m {
-    self.vu.mode = m; self.vuGR.on = m == 0; self.vuOut.on = m == 1; self.vu.lamp = YES;
+    self.vu.mode = m; self.vuGR.on = m == 0; self.vuOut.on = m == 1; self.vu.lamp = [self vuPowered];
     self.vu.caption = m == 0 ? @"GAIN REDUCTION" : @"OUTPUT";
 }
 
@@ -6131,7 +6144,7 @@ static NSString *ChanName(NSString *uid, int c) {
     [self showPreset:pr];
     for (NSView *v in @[self.eq, self.transfer, self.chain, self.plugs]) [v setNeedsDisplay:YES];
     for (MKFxViz *v in self.fxViz) if (!v.hidden && !v.superview.hidden) [v setNeedsDisplay:YES];
-    self.vu.lamp = on && (p->tube_model >= 1 || self.vu.mode == 1);
+    self.vu.lamp = [self vuPowered];
     [self updateSideBadges];
 }
 - (void)updateSideBadges {
@@ -6602,7 +6615,8 @@ static NSString *AppSub(NSString *b, BOOL playing, NSDictionary *spec, BOOL fx, 
         else { cOut = outDb; cIn = outDb + cgr - mk; cLive = outDb > -119; }
         [self.transfer feedIn:cIn out:cOut gr:cgr live:cLive];
     }
-    self.vu.target = self.vu.mode == 0 ? tgr : (outDb > -90 ? outDb + 15 : -40);       // 0 VU ≈ -15 dBFS peak
+    self.vu.target = ![self vuPowered] ? (self.vu.mode == 0 ? 0 : -40)                    // off: the needle rests
+                   : self.vu.mode == 0 ? tgr : (outDb > -90 ? outDb + 15 : -40);       // 0 VU ≈ -15 dBFS peak
     static double lastStep;
     double dt = lastStep > 0 ? fmin(fmax(now - lastStep, 1 / 240.0), 0.05) : 1 / 60.0; lastStep = now;
     [self.vu step:dt];

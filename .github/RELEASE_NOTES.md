@@ -1,4 +1,8 @@
-**Что нового в 1.4.3**
+**Что нового в 1.4.4**
+
+- Исправлено: прибор лампового компрессора светился, когда модуль выключен (щелчок по GR / OUTPUT зажигал его). Теперь он горит и двигается только при включённом компрессоре
+
+**И всё из 1.4.3**
 
 - Модули и плагины — одна цепочка: перетаскивай что угодно в любой порядок, звук обрабатывается именно так (⌘Z отменяет)
 - До 10 своих плагинов в цепочке; длинные имена сокращаются, полное имя — в подсказке; значок AU отличает твои плагины от встроенных
@@ -8,7 +12,11 @@
 - Всё выровнено по центру: надписи, крестики, стрелки, шапки панелей
 - Исправлено: MUTE и TO MIC на странице программы не нажимались; в списке слева понятно, кто слышит программу
 
-**What's new in 1.4.3**
+**What's new in 1.4.4**
+
+- Fixed: the tube compressor's meter lit up with the module off (clicking GR / OUTPUT switched it on). It now glows and moves only while the compressor is on
+
+**Plus everything from 1.4.3**
 
 - Modules and plugins are one chain: drag anything into any order, and the sound is processed in that order (⌘Z undoes)
 - Up to 10 of your plugins per chain; long names shorten, the full name is in the tooltip; an AU badge tells your plugins from the built-in ones
