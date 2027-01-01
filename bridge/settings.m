@@ -681,10 +681,10 @@ static NSString *OffText(void) { return @"OFF"; }
 @property (nonatomic) float value;  // dB
 @property BOOL scale;               // a printed dB scale under the LEDs, as on a mixing desk (the bottom 10 pt of the view)
 @end
-// With a printed scale each LED is one number, as on a desk: it lights once the level reaches its dB. 2 dB a
-// LED from -48 to 0, so the numbers every 6 dB (42 36 30 24 18 12 6 0, as on studio hardware) stand evenly,
-// three LEDs apart, each on its own LED; +3 (clip) above. Below -48 is silence and lights nothing.
-static const float kCell[] = {-48, -46, -44, -42, -40, -38, -36, -34, -32, -30, -28, -26, -24, -22, -20, -18, -16, -14, -12, -10, -8, -6, -4, -2, 0, 3};
+// With a printed scale each LED is 1 dB, as on a desk: it lights once the level reaches its number, and the
+// numbers every 6 dB (36 30 24 18 12 6 0) are six LEDs apart, so the level is counted off the nearest number
+// (-20 = two past 24). +3 (clip) above; below -36 is quiet and lights nothing.
+static const float kCell[] = {-36, -35, -34, -33, -32, -31, -30, -29, -28, -27, -26, -25, -24, -23, -22, -21, -20, -19, -18, -17, -16, -15, -14, -13, -12, -11, -10, -9, -8, -7, -6, -5, -4, -3, -2, -1, 0, 3};
 enum { kCells = sizeof kCell / sizeof kCell[0] };
 static uint32_t MeterColor(float db) { return db >= -0.01f ? 0xe0735a : db >= -6.01f ? 0xe9c46a : 0x93b56f; }   // red at 0 and over, yellow from -6
 @implementation MKMeter { float _peak; double _peakT, _lt; }
@@ -704,11 +704,11 @@ static uint32_t MeterColor(float db) { return db >= -0.01f ? 0xe0735a : db >= -6
     if (self.scale && !self.vertical) {                      // printed scale: ticks and numbers under the LED row (y up: LEDs on top)
         CGFloat sh = 14; NSRect leds = NSMakeRect(0, sh, b.size.width, b.size.height - sh);
         NSFont *sf = [NSFont monospacedDigitSystemFontOfSize:8.5 weight:NSFontWeightSemibold];
-        CGFloat len = leds.size.width - 6, seg = (len - (kCells - 1) * 1.5) / kCells;
+        CGFloat len = leds.size.width - 6, seg = (len - (kCells - 1) * 1.0) / kCells;
         CGFloat lastL = 1e9;                                          // left edge of the number drawn last (right to left)
         for (int k = kCells - 1; k >= 0; k--) {                      // a division under every LED, its number under the main ones
-            float db = kCell[k]; CGFloat x = round(3 + k * (seg + 1.5) + seg / 2) + 0.5;
-            BOOL main = db <= 0 && db >= -42 && fmodf(-db, 6) == 0;
+            float db = kCell[k]; CGFloat x = round(3 + k * (seg + 1.0) + seg / 2) + 0.5;
+            BOOL main = db <= 0 && fmodf(-db, 6) == 0;
             BOOL hot = db >= 0; uint32_t c = hot ? 0xe0735a : 0xc9c2b2;       // cream; red where the LEDs turn red (0 and over)
             if (!main) { [RGB(c, hot ? 0.45 : 0.3) setFill]; NSRectFill(NSMakeRect(x - 0.5, sh - 2, 1, 1.5)); continue; }
             [RGB(c, hot ? 0.75 : 0.55) setFill]; NSRectFill(NSMakeRect(x - 0.5, sh - 3.5, 1, 3.5));
@@ -728,7 +728,8 @@ static uint32_t MeterColor(float db) { return db >= -0.01f ? 0xe0735a : db >= -6
     [RGB(0xffffff, 0.05) setStroke]; slot.lineWidth = 0.8; [slot stroke];
     CGFloat len = (self.vertical ? b.size.height : b.size.width) - 6, th = (self.vertical ? b.size.width : b.size.height) - 6;
     BOOL desk = self.scale && !self.vertical && !self.gr;
-    int n = desk ? kCells : MAX(4, (int)floor((len + 1.5) / 4.5)); CGFloat seg = (len - (n - 1) * 1.5) / n;
+    CGFloat gap = desk ? 1.0 : 1.5;
+    int n = desk ? kCells : MAX(4, (int)floor((len + 1.5) / 4.5)); CGFloat seg = (len - (n - 1) * gap) / n;
     float span = self.gr ? self.hi : self.hi - self.lo, step = span / n;
     int peakCell = -1; if (desk && _peak > kCell[0] - 1) for (int k = 0; k < kCells; k++) if (_peak >= kCell[k] - 0.05f) peakCell = k;
     CGContextRef g = NSGraphicsContext.currentContext.CGContext;
@@ -743,7 +744,7 @@ static uint32_t MeterColor(float db) { return db >= -0.01f ? 0xe0735a : db >= -6
                 c = MeterColor(db);
             }
         }
-        CGFloat pos = 3 + i * (seg + 1.5);
+        CGFloat pos = 3 + i * (seg + gap);
         NSRect s;
         if (self.vertical) s = NSMakeRect(3, self.gr ? b.size.height - pos - seg : pos, th, seg);
         else s = NSMakeRect(self.gr ? b.size.width - pos - seg : pos, 3, seg, th);

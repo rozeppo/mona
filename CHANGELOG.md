@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.5.1 — 2027-01-01
+
+- INPUT / OUTPUT meters: one LED = 1 dB from −36 to 0 (plus a clip LED), so the numbers 36 30 24 18 12 6 0 are six LEDs apart and a level is counted off the nearest number (−20 = two past 24). Was 2 dB a LED from −48, three between numbers. Below −36 is quiet and lights nothing.
+
 ## 1.5.0 — 2027-01-01
 
 - Header on an app page: the meters keep room for every number. The preset menu gives way first (to 150 pt), the meters only then and not below 126 pt while the window allows; the header knobs are 56 pt wide (were 62), "Reset" 88 (100), undo/redo 32 (36). At 1440 pt the meters were about 100 pt and "48 24 18" ran together; now about 124 pt with all seven numbers. On a meter narrower still a number that would touch its neighbour is left out instead of overlapping.

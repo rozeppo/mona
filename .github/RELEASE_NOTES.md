@@ -1,4 +1,8 @@
-**Что нового в 1.5.0**
+**Что нового в 1.5.1**
+
+- Индикаторы INPUT / OUTPUT: одна полоска = 1 dB, между числами 36 30 24 18 12 6 0 ровно 6 полосок — уровень считается от ближайшего числа (−20 = вторая полоска после 24)
+
+**В 1.5.0**
 
 - Индикаторы INPUT / OUTPUT как на студийном железе: числа через каждые 6 dB (42 36 30 24 18 12 6 0), каждая ячейка — своё число (2 dB), при −18 полоса кончается ровно на 18
 - Жёлтый от −6, красный только 0 и выше
@@ -49,7 +53,11 @@
 - Всё выровнено по центру: надписи, крестики, стрелки, шапки панелей
 - Исправлено: MUTE и TO MIC на странице программы не нажимались; в списке слева понятно, кто слышит программу
 
-**What's new in 1.5.0**
+**What's new in 1.5.1**
+
+- INPUT / OUTPUT meters: one LED = 1 dB, exactly six LEDs between the numbers 36 30 24 18 12 6 0, so a level is counted off the nearest number (−20 = two past 24)
+
+**In 1.5.0**
 
 - INPUT / OUTPUT meters as on studio hardware: numbers every 6 dB (42 36 30 24 18 12 6 0), each LED is one number (2 dB), at −18 the bar ends right on 18
 - Yellow from −6, red only at 0 and over
